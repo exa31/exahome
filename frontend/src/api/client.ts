@@ -95,7 +95,7 @@ export async function apiRequest<T = Record<string, unknown>>(
     const resp = await fetch(url, {
       ...rest,
       headers,
-      credentials: 'include',
+      credentials: internalToken ? 'omit' : 'include',
       body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
     });
     const parsed = (await resp.json().catch(() => ({}))) as T & { error?: string };

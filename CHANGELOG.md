@@ -5,6 +5,15 @@ All notable changes to **ExaHome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-22
+
+### Fixed
+- **PrimeReact v10 Styling**: Loaded `lara-dark-cyan` theme CSS and `primereact.min.css` directly (removing the incompatible v11 Aura preset object), fixing unstyled inputs, password eye icon alignment, buttons, dialogs, and tables across both dark & light themes.
+- **Tauri Desktop CORS / Unlock Loop**: Replaced `Access-Control-Allow-Origin: *` with `AllowOrigin::mirror_request()` + explicit headers and `allow_credentials(true)`, and set `credentials: 'omit'` for desktop IPC internal-token requests so `ExaHome.app` / `ExaHome.exe` opens straight to the dashboard instead of looping back to `/unlock`.
+
+### Added
+- **Unified Desktop + CLI Binary (`exahome`)**: Installing the Desktop app now includes the full CLI (`exahome serve`, `exahome secret create/list/revoke`, `exahome scan`) sharing the exact same OS data directory (`~/Library/Application Support/com.exa31.exahome`, `%APPDATA%\com.exa31.exahome`, or `~/.local/share/com.exa31.exahome`) — with automatic headless CLI fallback on Linux servers without `DISPLAY`/`WAYLAND_DISPLAY`.
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

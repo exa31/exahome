@@ -1,4 +1,4 @@
-# ExaHome API Reference (`v2.1.0`)
+# ExaHome API Reference (`v2.2.0`)
 
 Semua endpoint operasional berada di bawah prefix **`/api/v1`**.
 

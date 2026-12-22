@@ -66,7 +66,7 @@ export default function DashboardLayout() {
                   <span className="text-cyan-500 dark:text-cyan-400">Home</span>
                 </div>
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
-                  Command Center v2.1
+                  Command Center v2.2
                 </p>
               </div>
             </div>

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use axum::{
     extract::{ConnectInfo, Path as AxumPath, Query, Request, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::auth::{
     extract_client_ip, extract_user_agent, make_session_cookie_value, scope_allows,
@@ -418,9 +418,22 @@ pub fn build_router(state: AppState) -> Router {
         ));
 
     let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_origin(AllowOrigin::mirror_request())
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::COOKIE,
+            HeaderName::from_static("x-exahome-internal"),
+            HeaderName::from_static("x-exahome-secret"),
+        ])
+        .allow_credentials(true);
 
     Router::new()
         .nest("/api/v1", api)
@@ -445,7 +458,7 @@ async fn api_health(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "ok": true,
         "service": "ExaHome",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "port": *state.active_port.lock().expect("port lock"),
     }))
 }
@@ -1596,7 +1609,7 @@ mod tests {
             .unwrap();
         let spec: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
-        assert_eq!(spec["info"]["version"], "2.1.0");
+        assert_eq!(spec["info"]["version"], "2.2.0");
 
         let r2 = router
             .oneshot(
@@ -1717,5 +1730,43 @@ mod tests {
             router.oneshot(st_req2).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn tauri_origin_cors_and_internal_token_auth() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        let state = AppState::new(store, db, "desk_tok_xyz".to_string(), None);
+        let router = build_router(state);
+
+        let mut req = HttpRequest::builder()
+            .uri("/api/v1/auth/status")
+            .header("origin", "tauri://localhost")
+            .header("x-exahome-internal", "desk_tok_xyz")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("tauri://localhost")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["authenticated"], true);
+        assert_eq!(v["auth_status"], "LOCAL_APP");
     }
 }

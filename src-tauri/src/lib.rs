@@ -88,33 +88,11 @@ fn start_http_server(state: State<'_, DesktopState>) -> Result<DesktopBootstrap,
 }
 
 fn resolve_data_dir(app: &tauri::App) -> PathBuf {
-    // 1. Portable mode: check next to executable
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let portable = exe_dir.join("data");
-            if portable.join("store.json").exists() {
-                return portable;
-            }
-        }
+    let resolved = exahome_core::cli::default_os_data_dir();
+    if resolved != PathBuf::from("./data") {
+        return resolved;
     }
-    // 2. Repo dev mode: check current working directory ./data
-    if let Ok(cwd) = std::env::current_dir() {
-        let cwd_data = cwd.join("data");
-        if cwd_data.join("store.json").exists() {
-            return cwd_data;
-        }
-        // Check parent dir (when running inside src-tauri/)
-        if let Some(parent) = cwd.parent() {
-            let parent_data = parent.join("data");
-            if parent_data.join("store.json").exists() {
-                return parent_data;
-            }
-        }
-    }
-    // 3. Standard OS app data directory
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("./data"))
+    app.path().app_data_dir().unwrap_or(resolved)
 }
 
 pub fn run() {

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/exa31/exahome/releases"><img src="https://img.shields.io/badge/version-v2.1.0-06b6d4?style=flat-square" alt="Version v2.1.0" /></a>
+  <a href="https://github.com/exa31/exahome/releases"><img src="https://img.shields.io/badge/version-v2.2.0-06b6d4?style=flat-square" alt="Version v2.2.0" /></a>
   <img src="https://img.shields.io/badge/rust-axum%20%2B%20tauri%20v2-10b981?style=flat-square" alt="Rust Axum + Tauri v2" />
   <img src="https://img.shields.io/badge/frontend-react%2019%20%2B%20primereact-22d3ee?style=flat-square" alt="React 19 + PrimeReact" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT License" /></a>
@@ -60,25 +60,19 @@ exahome/
 
 ## 🚀 Quickstart
 
-### A. Headless Server CLI (Linux / macOS / Windows)
+### A. Unified Binary (Desktop + CLI)
 
-```bash
-# Build 1 binary standalone (UI sudah ter-embed)
-npm run build:server
-
-# Jalankan server (default port 5050)
-./target/release/exahome-server serve --host 0.0.0.0 --port 5050 --data-dir ./data
-```
-
-Pada **first boot**, terminal akan mencetak **Default Admin Secret (`exh_...`)** — simpan untuk unlock web UI.
-
-Manajemen secret via CLI:
-```bash
-./target/release/exahome-server secret create --name "HP Utama" --scope control --data-dir ./data
-./target/release/exahome-server secret list --data-dir ./data
-./target/release/exahome-server secret revoke <SECRET_ID> --data-dir ./data
-./target/release/exahome-server scan --timeout 6
-```
+Satu binary **`exahome`** (`ExaHome.app` / `ExaHome.exe`) otomatis melayani **GUI + CLI** dan memakai folder data yang sama:
+- Tanpa argumen (klik ikon aplikasi) → buka **Desktop GUI + System Tray + Embedded Server**.
+- Dengan argumen di terminal → jalan langsung sebagai **CLI tanpa GUI**:
+  ```bash
+  exahome serve --host 0.0.0.0 --port 5050
+  exahome secret create --name "HP Utama" --scope control
+  exahome secret list
+  exahome secret revoke <SECRET_ID>
+  exahome scan --timeout 6
+  ```
+- Di **Linux headless server** (tanpa `DISPLAY`/`WAYLAND_DISPLAY`), `exahome` otomatis fallback ke mode CLI `serve` (dan tetap tersedia binary ringan `exahome-server` ~11 MB tanpa GTK/WebView).
 
 ### B. Desktop App (Windows `.exe` / macOS `.app`)
 

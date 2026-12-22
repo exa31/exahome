@@ -1,9 +1,9 @@
+import 'primereact/resources/themes/lara-dark-cyan/theme.css';
+import 'primereact/resources/primereact.min.css';
 import 'primeicons/primeicons.css';
 import './index.css';
 
-import Aura from '@primeuix/themes/aura';
 import { PrimeReactProvider } from 'primereact/api';
-import type { ComponentProps } from 'react';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom';
@@ -45,22 +45,7 @@ const router = createBrowserRouter([
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <PrimeReactProvider
-      value={
-        {
-          theme: {
-            preset: Aura,
-            options: {
-              darkModeSelector: '.dark',
-              cssLayer: {
-                name: 'primereact',
-                order: 'tailwind-base, primereact, tailwind-utilities',
-              },
-            },
-          },
-        } as ComponentProps<typeof PrimeReactProvider>['value']
-      }
-    >
+    <PrimeReactProvider value={{ ripple: true }}>
       <RouterProvider router={router} />
     </PrimeReactProvider>
   </React.StrictMode>,

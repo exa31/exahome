@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 pub mod auth;
+pub mod cli;
 pub mod db;
 pub mod midea;
 pub mod openapi;
