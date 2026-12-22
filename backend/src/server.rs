@@ -458,7 +458,7 @@ async fn api_health(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "ok": true,
         "service": "ExaHome",
-        "version": "2.2.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "port": *state.active_port.lock().expect("port lock"),
     }))
 }
@@ -1609,7 +1609,7 @@ mod tests {
             .unwrap();
         let spec: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
-        assert_eq!(spec["info"]["version"], "2.2.0");
+        assert_eq!(spec["info"]["version"], env!("CARGO_PKG_VERSION"));
 
         let r2 = router
             .oneshot(

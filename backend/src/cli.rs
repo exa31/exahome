@@ -71,7 +71,7 @@ pub fn default_os_data_dir() -> PathBuf {
 #[derive(Parser)]
 #[command(
     name = "exahome",
-    version = "2.2.0",
+    version = env!("CARGO_PKG_VERSION"),
     about = "ExaHome — Local Smart-Home Command Center (Desktop + Unified CLI Server)"
 )]
 struct Cli {

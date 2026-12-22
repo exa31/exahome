@@ -2,6 +2,8 @@ import { Button } from 'primereact/button';
 import { Column } from 'primereact/column';
 import { DataTable } from 'primereact/datatable';
 import { Dropdown } from 'primereact/dropdown';
+import { IconField } from 'primereact/iconfield';
+import { InputIcon } from 'primereact/inputicon';
 import { InputText } from 'primereact/inputtext';
 import { Skeleton } from 'primereact/skeleton';
 import { Tag } from 'primereact/tag';
@@ -148,12 +150,15 @@ export default function Logs() {
           ]}
           onChange={(e) => setFilterStatus(e.value)}
         />
-        <InputText
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Cari IP, path, secret, aksi..."
-          className="flex-1 min-w-[200px]"
-        />
+        <IconField iconPosition="left" className="flex-1 min-w-[200px]">
+          <InputIcon className="pi pi-search" />
+          <InputText
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari IP, path, secret, aksi..."
+            className="w-full"
+          />
+        </IconField>
       </div>
 
       {/* Table */}

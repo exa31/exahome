@@ -7,7 +7,7 @@ pub fn openapi_spec() -> Value {
         "openapi": "3.1.0",
         "info": {
             "title": "ExaHome API",
-            "version": "2.2.0",
+            "version": env!("CARGO_PKG_VERSION"),
             "description": "Local Smart-Home Command Center API — Pure-Rust Tuya IR/RF Controller, Smart Midea AC Encoder, Tunnel Secret Authentication, and Real-Time Access Logs.",
             "license": {
                 "name": "MIT",

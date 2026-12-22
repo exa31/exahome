@@ -5,6 +5,14 @@ All notable changes to **ExaHome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.2] - 2026-12-22
+
+### Fixed
+- **Password & `IconField` Icon Alignment**: Replaced stacked `top: 50%` + `margin-top` / `translateY` positioning on `.p-input-icon` with full-height flex-centered slots (`top: 0; bottom: 0; display: inline-flex; align-items: center; justify-content: center;`) so password eye icons and input icons stay perfectly centered.
+- **`Dropdown` Nested Border**: Removed duplicate inner border and background on `.p-dropdown .p-dropdown-label.p-inputtext`.
+- **`Button` Icon Spacing & Icon-Only Centering**: Zeroed out redundant `.p-button-icon-left`/`.p-button-icon-right` margins (avoiding double spacing with `gap: 0.5rem`) and added square centering for `.p-button-icon-only` buttons.
+- **Logs Search Input**: Wrapped search field in PrimeReact's official `<IconField>` + `<InputIcon>` with a search icon.
+
 ## [2.2.1] - 2026-12-22
 
 ### Fixed
