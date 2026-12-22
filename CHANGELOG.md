@@ -5,6 +5,13 @@ All notable changes to **ExaHome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-22
+
+### Fixed
+- **PrimeReact v10 `@layer` Cascade Order**: Moved PrimeReact & PrimeIcons CSS imports into `index.css` with explicit `@layer theme, base, primereact, components, utilities;` ordering so Tailwind v4 Preflight no longer overrides PrimeReact component styles.
+- **`InputSwitch` Toggle Alignment**: Replaced PrimeReact's `margin-top` knob centering with explicit `top`/`left` positioning and `flex-shrink: 0` so toggles stay pixel-aligned inside flex rows.
+- **Button Focus Ring Contrast**: Replaced the hard-coded dark `#1c2127` button focus ring from `lara-dark-cyan` with a theme-aware `:focus-visible` ring that looks clean in both dark and light modes.
+
 ## [2.2.0] - 2026-12-22
 
 ### Fixed
