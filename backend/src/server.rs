@@ -1,0 +1,1405 @@
+//! Embedded Axum HTTP + SSE server with secret verification, audit logging, and SPA serving.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::{
+    extract::{ConnectInfo, Path as AxumPath, Query, Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::{delete, get, post, put},
+    Json, Router,
+};
+use futures_util::stream::Stream;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::{broadcast, oneshot};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower_http::cors::{Any, CorsLayer};
+
+use crate::auth::{
+    extract_client_ip, extract_user_agent, make_session_cookie_value, scope_allows,
+    verify_request, RateLimiter, SESSION_COOKIE_NAME,
+};
+use crate::db::{AccessLog, Db, NewAccessLog, ServerSettings};
+use crate::midea;
+use crate::openapi;
+use crate::store::{templates, Button, Remote, Store};
+use crate::tuya::{cloud, ir_rf, lan};
+
+#[cfg(feature = "embed-ui")]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../frontend/dist"]
+struct EmbeddedUi;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Store,
+    pub db: Db,
+    pub internal_token: String,
+    pub cookie_key: String,
+    pub rate_limiter: RateLimiter,
+    pub log_tx: broadcast::Sender<AccessLog>,
+    pub static_dir: Option<PathBuf>,
+    pub active_port: Arc<Mutex<u16>>,
+    pub active_host: Arc<Mutex<String>>,
+}
+
+impl AppState {
+    pub fn new(
+        store: Store,
+        db: Db,
+        internal_token: String,
+        static_dir: Option<PathBuf>,
+    ) -> Self {
+        let cookie_key = db.cookie_signing_key();
+        let settings = db.get_settings();
+        let (log_tx, _) = broadcast::channel(256);
+        Self {
+            store,
+            db,
+            internal_token,
+            cookie_key,
+            rate_limiter: RateLimiter::default(),
+            log_tx,
+            static_dir,
+            active_port: Arc::new(Mutex::new(settings.port)),
+            active_host: Arc::new(Mutex::new(settings.bind_host)),
+        }
+    }
+
+    pub fn lan_url(&self) -> String {
+        let port = *self.active_port.lock().expect("port lock");
+        format!("http://{}:{port}", lan::get_lan_ip())
+    }
+}
+
+pub struct ServerHandle {
+    state: AppState,
+    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl ServerHandle {
+    pub fn new(state: AppState) -> Self {
+        Self {
+            state,
+            shutdown_tx: Mutex::new(None),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.shutdown_tx.lock().expect("tx lock").is_some()
+    }
+
+    pub fn start(&self, host: &str, port: u16) -> Result<(), String> {
+        let mut slot = self.shutdown_tx.lock().expect("tx lock");
+        if slot.is_some() {
+            return Ok(());
+        }
+        let addr: SocketAddr = format!("{host}:{port}")
+            .parse()
+            .map_err(|e| format!("Alamat bind tidak valid ({host}:{port}): {e}"))?;
+        let std_listener = std::net::TcpListener::bind(addr)
+            .map_err(|e| format!("Gagal membuka port {addr}: {e}"))?;
+        std_listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("Socket error: {e}"))?;
+        let listener = tokio::net::TcpListener::from_std(std_listener)
+            .map_err(|e| format!("Tokio listener error: {e}"))?;
+
+        *self.state.active_host.lock().expect("host lock") = host.to_string();
+        *self.state.active_port.lock().expect("port lock") = port;
+
+        let (tx, rx) = oneshot::channel::<()>();
+        *slot = Some(tx);
+        let router = build_router(self.state.clone());
+
+        tokio::spawn(async move {
+            let server = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            });
+            if let Err(e) = server.await {
+                tracing::error!("HTTP server error: {e}");
+            }
+        });
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        let tx = self.shutdown_tx.lock().expect("tx lock").take();
+        if let Some(sender) = tx {
+            let _ = sender.send(());
+        }
+    }
+
+    pub async fn restart(&self, host: &str, port: u16) -> Result<(), String> {
+        self.stop();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        self.start(host, port)
+    }
+}
+
+fn describe_action(method: &str, path: &str) -> String {
+    if path.ends_with("/ac-midea") {
+        return "Smart AC Midea".to_string();
+    }
+    if path.ends_with("/press") {
+        return "Tekan tombol remote".to_string();
+    }
+    if path.ends_with("/learn-rf") {
+        return "Rekam sinyal RF".to_string();
+    }
+    if path.ends_with("/learn") {
+        return "Rekam sinyal IR".to_string();
+    }
+    if path.ends_with("/send-rf") {
+        return "Kirim raw RF".to_string();
+    }
+    if path.ends_with("/send-ir") {
+        return "Kirim raw IR".to_string();
+    }
+    if path.ends_with("/scan") {
+        return "Scan LAN Tuya".to_string();
+    }
+    if path.ends_with("/auth/login") {
+        return "Login Secret".to_string();
+    }
+    if path.starts_with("/api/v1/secrets") {
+        return match method {
+            "POST" => "Buat secret baru".to_string(),
+            "DELETE" => "Cabut secret".to_string(),
+            _ => "Lihat secrets".to_string(),
+        };
+    }
+    if path.starts_with("/api/v1/server/settings") {
+        return "Pengaturan server".to_string();
+    }
+    if path.ends_with("/state") && method == "PUT" {
+        return "Sync status UI".to_string();
+    }
+    if path.ends_with("/test") {
+        return "Tes koneksi device".to_string();
+    }
+    if path.ends_with("/dp") {
+        return "Kirim raw DP".to_string();
+    }
+    if path.starts_with("/api/v1/cloud") {
+        return "Tarik key Tuya Cloud".to_string();
+    }
+    if path.ends_with("/export") {
+        return "Ekspor backup".to_string();
+    }
+    if path.ends_with("/import") {
+        return "Impor backup".to_string();
+    }
+    format!("{method} {path}")
+}
+
+fn is_public_api(path: &str) -> bool {
+    let p = path.strip_prefix("/api/v1").unwrap_or(path);
+    matches!(
+        p,
+        "/health" | "/openapi.json" | "/auth/status" | "/auth/login" | "/auth/logout"
+    )
+}
+
+async fn auth_and_audit_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let t0 = Instant::now();
+    let method = req.method().as_str().to_string();
+    let raw_path = req.uri().path().to_string();
+    let path = if raw_path.starts_with("/api/v1") {
+        raw_path
+    } else {
+        format!("/api/v1{raw_path}")
+    };
+
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0);
+    let settings = state.db.get_settings();
+    let (client_ip, country) = extract_client_ip(req.headers(), peer, settings.trust_proxy_headers);
+    let user_agent = extract_user_agent(req.headers());
+    let is_sse = path == "/api/v1/logs/stream";
+
+    if is_public_api(&path) {
+        let resp = next.run(req).await;
+        if path != "/api/v1/health"
+            && path != "/api/v1/openapi.json"
+            && path != "/api/v1/auth/status"
+        {
+            let status_code = resp.status().as_u16();
+            if let Some(log) = state.db.insert_log(NewAccessLog {
+                client_ip,
+                country,
+                method: method.clone(),
+                path: path.clone(),
+                action: describe_action(&method, &path),
+                auth_status: if status_code < 400 {
+                    "OK".to_string()
+                } else {
+                    "UNAUTHORIZED".to_string()
+                },
+                secret_name: String::new(),
+                status_code,
+                latency_ms: t0.elapsed().as_millis() as u64,
+                user_agent,
+            }) {
+                let _ = state.log_tx.send(log);
+            }
+        }
+        return resp;
+    }
+
+    let auth_ctx = verify_request(
+        req.headers(),
+        &client_ip,
+        &state.db,
+        &state.internal_token,
+        &state.cookie_key,
+        settings.require_secret,
+        &state.rate_limiter,
+    );
+
+    if !auth_ctx.authenticated {
+        let status = if auth_ctx.auth_status == "RATE_LIMITED" {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        let msg = if auth_ctx.auth_status == "RATE_LIMITED" {
+            "Terlalu banyak percobaan secret salah. Coba lagi dalam 1 menit."
+        } else {
+            "Akses ditolak: Secret ExaHome tidak valid atau belum diisi."
+        };
+        if let Some(log) = state.db.insert_log(NewAccessLog {
+            client_ip,
+            country,
+            method: method.clone(),
+            path: path.clone(),
+            action: describe_action(&method, &path),
+            auth_status: auth_ctx.auth_status.to_string(),
+            secret_name: String::new(),
+            status_code: status.as_u16(),
+            latency_ms: t0.elapsed().as_millis() as u64,
+            user_agent,
+        }) {
+            let _ = state.log_tx.send(log);
+        }
+        return (status, Json(json!({ "ok": false, "error": msg }))).into_response();
+    }
+
+    if !scope_allows(auth_ctx.scope, &method, &path) {
+        if let Some(log) = state.db.insert_log(NewAccessLog {
+            client_ip,
+            country,
+            method: method.clone(),
+            path: path.clone(),
+            action: describe_action(&method, &path),
+            auth_status: "FORBIDDEN".to_string(),
+            secret_name: auth_ctx.secret_name,
+            status_code: StatusCode::FORBIDDEN.as_u16(),
+            latency_ms: t0.elapsed().as_millis() as u64,
+            user_agent,
+        }) {
+            let _ = state.log_tx.send(log);
+        }
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Scope secret kamu tidak punya izin untuk aksi ini." })),
+        )
+            .into_response();
+    }
+
+    let resp = next.run(req).await;
+    if !is_sse && !(method == "GET" && path == "/api/v1/logs") {
+        let status_code = resp.status().as_u16();
+        if let Some(log) = state.db.insert_log(NewAccessLog {
+            client_ip,
+            country,
+            method: method.clone(),
+            path: path.clone(),
+            action: describe_action(&method, &path),
+            auth_status: auth_ctx.auth_status.to_string(),
+            secret_name: auth_ctx.secret_name,
+            status_code,
+            latency_ms: t0.elapsed().as_millis() as u64,
+            user_agent,
+        }) {
+            let _ = state.log_tx.send(log);
+        }
+    }
+    resp
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let api = Router::new()
+        // Public
+        .route("/health", get(api_health))
+        .route("/openapi.json", get(api_openapi))
+        .route("/auth/status", get(api_auth_status))
+        .route("/auth/login", post(api_auth_login))
+        .route("/auth/logout", post(api_auth_logout))
+        // State & scan
+        .route("/state", get(api_state))
+        .route("/scan", post(api_scan))
+        .route("/export", get(api_export))
+        .route("/import", post(api_import))
+        // Devices
+        .route("/devices", post(api_create_device))
+        .route(
+            "/devices/{id}",
+            put(api_update_device).delete(api_delete_device),
+        )
+        .route("/devices/{id}/test", post(api_test_device))
+        .route("/devices/{id}/dp", post(api_send_dp))
+        .route("/devices/{id}/learn", post(api_learn_ir))
+        .route("/devices/{id}/send-ir", post(api_send_ir))
+        .route("/devices/{id}/learn-rf", post(api_learn_rf))
+        .route("/devices/{id}/send-rf", post(api_send_rf))
+        .route("/cloud/fetch-keys", post(api_cloud_fetch_keys))
+        // Remotes
+        .route("/remotes", post(api_create_remote))
+        .route(
+            "/remotes/{id}",
+            put(api_update_remote).delete(api_delete_remote),
+        )
+        .route("/remotes/{id}/state", put(api_sync_remote_state))
+        .route("/remotes/{id}/ac-midea", post(api_ac_midea))
+        .route("/remotes/{id}/buttons", post(api_create_button))
+        .route(
+            "/remotes/{id}/buttons/{btn_id}",
+            put(api_update_button).delete(api_delete_button),
+        )
+        .route(
+            "/remotes/{id}/buttons/{btn_id}/press",
+            post(api_press_button),
+        )
+        // Security, settings, logs
+        .route(
+            "/server/settings",
+            get(api_get_settings).put(api_update_settings),
+        )
+        .route("/secrets", get(api_list_secrets).post(api_create_secret))
+        .route("/secrets/{id}", delete(api_revoke_secret))
+        .route("/logs", get(api_list_logs).delete(api_clear_logs))
+        .route("/logs/stream", get(api_logs_stream))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_and_audit_middleware,
+        ));
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .nest("/api/v1", api)
+        .route("/docs", get(api_docs_ui))
+        .fallback(serve_spa)
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn api_openapi() -> impl IntoResponse {
+    Json(openapi::openapi_spec())
+}
+
+async fn api_docs_ui() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        openapi::scalar_docs_html(),
+    )
+}
+
+async fn api_health(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({
+        "ok": true,
+        "service": "ExaHome",
+        "version": "2.0.0",
+        "port": *state.active_port.lock().expect("port lock"),
+    }))
+}
+
+async fn api_auth_status(State(state): State<AppState>, req: Request) -> impl IntoResponse {
+    let settings = state.db.get_settings();
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0);
+    let (client_ip, _) = extract_client_ip(req.headers(), peer, settings.trust_proxy_headers);
+    let ctx = verify_request(
+        req.headers(),
+        &client_ip,
+        &state.db,
+        &state.internal_token,
+        &state.cookie_key,
+        settings.require_secret,
+        &RateLimiter::default(),
+    );
+    Json(json!({
+        "authenticated": ctx.authenticated,
+        "auth_status": ctx.auth_status,
+        "secret_name": ctx.secret_name,
+        "scope": ctx.scope,
+        "require_secret": settings.require_secret,
+    }))
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    secret: String,
+}
+
+async fn api_auth_login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let settings = state.db.get_settings();
+    let (client_ip, _) = extract_client_ip(&headers, Some(peer), settings.trust_proxy_headers);
+    if state.rate_limiter.is_limited(&client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "Terlalu banyak percobaan gagal. Coba lagi 1 menit." })),
+        )
+            .into_response();
+    }
+    let Some(sec) = state.db.verify_raw_secret(&body.secret) else {
+        state.rate_limiter.record_failure(&client_ip);
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Secret tidak valid atau sudah dicabut." })),
+        )
+            .into_response();
+    };
+    state.rate_limiter.reset(&client_ip);
+    let val = make_session_cookie_value(&state.cookie_key, &sec.id);
+    let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
+    let mut resp = Json(json!({
+        "ok": true,
+        "secret_name": sec.name,
+        "scope": sec.scope,
+    }))
+    .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn api_auth_logout() -> Response {
+    let cookie = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn api_state(State(state): State<AppState>) -> impl IntoResponse {
+    let data = state.store.snapshot();
+    let devs: Vec<Value> = data.devices.iter().map(|d| d.to_api_json()).collect();
+    let port = *state.active_port.lock().expect("port lock");
+    let host = state.active_host.lock().expect("host lock").clone();
+    let lan_ip = lan::get_lan_ip();
+    Json(json!({
+        "devices": devs,
+        "remotes": data.remotes,
+        "templates": templates(),
+        "lan_ip": lan_ip,
+        "lan_url": format!("http://{lan_ip}:{port}"),
+        "port": port,
+        "bind_host": host,
+    }))
+}
+
+async fn api_scan(State(state): State<AppState>, body: Option<Json<Value>>) -> impl IntoResponse {
+    let timeout = body
+        .and_then(|Json(v)| v.get("timeout").and_then(Value::as_f64))
+        .unwrap_or(6.0);
+    let scan_res = lan::scan_lan(timeout).await;
+    let devices = state
+        .store
+        .merge_scanned_devices(&scan_res.devices)
+        .unwrap_or_default();
+    let serialized: Vec<Value> = devices.iter().map(|d| d.to_api_json()).collect();
+    Json(json!({ "scan": scan_res, "devices": serialized }))
+}
+
+async fn api_create_device(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    match state.store.upsert_device(&body) {
+        Ok(dev) => (
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "device": dev.to_api_json() })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_update_device(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut body): Json<Value>,
+) -> impl IntoResponse {
+    if let Some(m) = body.as_object_mut() {
+        m.insert("id".to_string(), Value::String(id));
+    }
+    match state.store.upsert_device(&body) {
+        Ok(dev) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "device": dev.to_api_json() })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_delete_device(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match state.store.delete_device(&id) {
+        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+fn maybe_save_ct(state: &AppState, dev_id: &str, current_ct: u8, res: &Value) {
+    let ct = res
+        .get("control_type")
+        .or_else(|| res.get("detected_control_type"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u8;
+    if (ct == 1 || ct == 2) && ct != current_ct {
+        let _ = state
+            .store
+            .upsert_device(&json!({ "id": dev_id, "control_type": ct }));
+    }
+}
+
+async fn api_test_device(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let Some(dev) = state.store.get_device(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
+        );
+    };
+    let res = ir_rf::test_device(&dev).await;
+    let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    if ok {
+        maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+    }
+    (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+async fn api_send_dp(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let Some(dev) = state.store.get_device(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
+        );
+    };
+    let dp_id = body
+        .get("dp_id")
+        .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+        .unwrap_or_default();
+    let val = body.get("value").cloned().unwrap_or(Value::Null);
+    let res = ir_rf::send_dp(&dev, &dp_id, &val).await;
+    let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+async fn api_learn_ir(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<Value>>,
+) -> impl IntoResponse {
+    let Some(dev) = state.store.get_device(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
+        );
+    };
+    let v = body.map(|Json(b)| b).unwrap_or_else(|| json!({}));
+    let timeout = v.get("timeout").and_then(Value::as_u64).unwrap_or(15);
+    let ct = v
+        .get("control_type")
+        .and_then(Value::as_u64)
+        .filter(|&c| c == 1 || c == 2)
+        .map(|c| c as u8);
+    let res = ir_rf::learn_ir(&dev, timeout, ct).await;
+    let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+    (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+async fn api_send_ir(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let Some(dev) = state.store.get_device(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
+        );
+    };
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+    let repeat = body.get("repeat").and_then(Value::as_u64).unwrap_or(1) as u32;
+    let delay_ms = body.get("delay_ms").and_then(Value::as_u64).unwrap_or(150);
+    let ct = body
+        .get("control_type")
+        .and_then(Value::as_u64)
+        .filter(|&c| c == 1 || c == 2)
+        .map(|c| c as u8);
+    let res = ir_rf::send_ir(&dev, code, repeat, delay_ms, ct).await;
+    let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    if ok {
+        maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+    }
+    (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+async fn api_learn_rf(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<Value>>,
+) -> impl IntoResponse {
+    let Some(dev) = state.store.get_device(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
+        );
+    };
+    let v = body.map(|Json(b)| b).unwrap_or_else(|| json!({}));
+    let timeout = v.get("timeout").and_then(Value::as_u64).unwrap_or(15);
+    let freq = v.get("freq").and_then(Value::as_str).unwrap_or("0");
+    let short = v.get("short").and_then(Value::as_bool).unwrap_or(false);
+    let ct = v
+        .get("control_type")
+        .and_then(Value::as_u64)
+        .filter(|&c| c == 1 || c == 2)
+        .map(|c| c as u8);
+    let res = ir_rf::learn_rf(&dev, timeout, freq, short, ct).await;
+    let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+    (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+async fn api_send_rf(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let Some(dev) = state.store.get_device(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
+        );
+    };
+    let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+    let times = body.get("times").and_then(Value::as_u64).unwrap_or(6) as u32;
+    let ct = body
+        .get("control_type")
+        .and_then(Value::as_u64)
+        .filter(|&c| c == 1 || c == 2)
+        .map(|c| c as u8);
+    let res = ir_rf::send_rf(&dev, code, times, ct).await;
+    let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    if ok {
+        maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+    }
+    (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+async fn api_cloud_fetch_keys(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let region = body.get("region").and_then(Value::as_str).unwrap_or("sg");
+    let key = body.get("api_key").and_then(Value::as_str).unwrap_or("");
+    let secret = body.get("api_secret").and_then(Value::as_str).unwrap_or("");
+    let res = cloud::fetch_cloud_devices(region, key, secret).await;
+    if res.get("ok").and_then(Value::as_bool) != Some(true) {
+        return (StatusCode::BAD_REQUEST, Json(res));
+    }
+    let cloud_devs: Vec<cloud::CloudDevice> = res
+        .get("devices")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let count = cloud_devs.len();
+    let merged = state
+        .store
+        .merge_cloud_devices(&cloud_devs)
+        .unwrap_or_default();
+    let serialized: Vec<Value> = merged.iter().map(|d| d.to_api_json()).collect();
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "fetched_count": count, "devices": serialized })),
+    )
+}
+
+async fn api_create_remote(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    match state.store.create_remote(&body) {
+        Ok(remote) => (
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "remote": remote })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_update_remote(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    match state.store.update_remote(&id, &body) {
+        Ok(Some(remote)) => (StatusCode::OK, Json(json!({ "ok": true, "remote": remote }))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_delete_remote(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match state.store.delete_remote(&id) {
+        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_sync_remote_state(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    match state.store.sync_remote_state(&id, &body) {
+        Ok(Some(st)) => (StatusCode::OK, Json(json!({ "ok": true, "state": st }))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_ac_midea(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let Some(rem) = state.store.get_remote(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        );
+    };
+    let dev = state
+        .store
+        .get_device(&rem.device_id)
+        .or_else(|| state.store.snapshot().devices.into_iter().next());
+    let Some(dev) = dev else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Belum ada perangkat Tuya terdaftar." })),
+        );
+    };
+    let power = body.get("power").and_then(Value::as_bool).unwrap_or(true);
+    let temp = body.get("temp").and_then(Value::as_i64).unwrap_or(25) as i32;
+    let mode = body.get("mode").and_then(Value::as_str).unwrap_or("cool");
+    let fan = body.get("fan").and_then(Value::as_str).unwrap_or("auto");
+
+    let code = midea::encode_midea_ac(power, temp, mode, fan);
+    let res = ir_rf::send_ir(&dev, &code, 1, 0, None).await;
+    if res.get("ok").and_then(Value::as_bool) != Some(true) {
+        return (StatusCode::BAD_REQUEST, Json(res));
+    }
+    maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+    let remote_state = state
+        .store
+        .record_ac_state(&id, power, temp, mode, fan)
+        .ok()
+        .flatten();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "latency_ms": res.get("latency_ms"),
+            "remote_state": remote_state,
+            "ac": remote_state.as_ref().and_then(|s| s.ac.clone()),
+        })),
+    )
+}
+
+async fn api_create_button(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    match state.store.upsert_button(&id, &body, None) {
+        Ok(Some(btn)) => (
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "button": btn })),
+        ),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_update_button(
+    State(state): State<AppState>,
+    AxumPath((id, btn_id)): AxumPath<(String, String)>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    match state.store.upsert_button(&id, &body, Some(&btn_id)) {
+        Ok(Some(btn)) => (StatusCode::OK, Json(json!({ "ok": true, "button": btn }))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_delete_button(
+    State(state): State<AppState>,
+    AxumPath((id, btn_id)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    match state.store.delete_button(&id, &btn_id) {
+        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Tombol atau remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn execute_button(
+    state: &AppState,
+    rem: &Remote,
+    btn: &Button,
+    dev: &crate::store::Device,
+    depth: u8,
+) -> Value {
+    if depth > 4 {
+        return json!({ "ok": false, "error": "Macro loop terdeteksi." });
+    }
+    match btn.kind.as_str() {
+        "ir" => {
+            if btn.code.trim().is_empty() {
+                return json!({
+                    "ok": false,
+                    "error": format!("Tombol '{}' belum direkam. Aktifkan 'Atur & Rekam' lalu klik 'Rekam IR'.", btn.label),
+                });
+            }
+            let res = ir_rf::send_ir(dev, &btn.code, btn.repeat, 150, None).await;
+            if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                maybe_save_ct(state, &dev.id, dev.control_type, &res);
+            }
+            res
+        }
+        "rf" => {
+            if btn.code.trim().is_empty() {
+                return json!({
+                    "ok": false,
+                    "error": format!("Tombol RF '{}' belum direkam. Aktifkan 'Atur & Rekam' lalu klik 'Rekam RF'.", btn.label),
+                });
+            }
+            let res = ir_rf::send_rf(dev, &btn.code, btn.rf_times, None).await;
+            if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                maybe_save_ct(state, &dev.id, dev.control_type, &res);
+            }
+            res
+        }
+        "dp" => ir_rf::send_dp(dev, &btn.dp_id, &Value::String(btn.dp_value.clone())).await,
+        "macro" => {
+            if btn.steps.is_empty() {
+                return json!({ "ok": false, "error": "Macro kosong. Edit tombol untuk menambah urutan langkah." });
+            }
+            let t0 = Instant::now();
+            let mut results = Vec::new();
+            for (i, step) in btn.steps.iter().enumerate() {
+                let Some(target) = rem.buttons.iter().find(|b| b.id == step.button_id) else {
+                    continue;
+                };
+                let r = Box::pin(execute_button(state, rem, target, dev, depth + 1)).await;
+                let ok = r.get("ok").and_then(Value::as_bool) == Some(true);
+                results.push(json!({ "button": target.label, "ok": ok }));
+                if !ok {
+                    return json!({
+                        "ok": false,
+                        "error": format!("Langkah '{}' gagal: {}", target.label, r.get("error").and_then(Value::as_str).unwrap_or("error")),
+                        "steps": results,
+                    });
+                }
+                if i + 1 < btn.steps.len() && step.delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(step.delay_ms.min(5000))).await;
+                }
+            }
+            json!({ "ok": true, "steps": results, "latency_ms": t0.elapsed().as_millis() as u64 })
+        }
+        other => json!({ "ok": false, "error": format!("Tipe tombol tidak dikenal: {other}") }),
+    }
+}
+
+async fn api_press_button(
+    State(state): State<AppState>,
+    AxumPath((id, btn_id)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    let Some(rem) = state.store.get_remote(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        );
+    };
+    let Some(btn) = rem.buttons.iter().find(|b| b.id == btn_id).cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Tombol tidak ditemukan." })),
+        );
+    };
+    let dev = state
+        .store
+        .get_device(&rem.device_id)
+        .or_else(|| state.store.snapshot().devices.into_iter().next());
+    let Some(dev) = dev else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Belum ada perangkat Tuya terdaftar." })),
+        );
+    };
+    let mut res = execute_button(&state, &rem, &btn, &dev, 0).await;
+    let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    if ok {
+        let st = state.store.record_remote_press(&id, &btn_id).ok().flatten();
+        if let Some(m) = res.as_object_mut() {
+            m.insert(
+                "remote_state".to_string(),
+                serde_json::to_value(st).unwrap_or(Value::Null),
+            );
+        }
+    }
+    (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+async fn api_export(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.store.export_remotes())
+}
+
+async fn api_import(State(state): State<AppState>, Json(body): Json<Value>) -> impl IntoResponse {
+    let replace = body.get("replace").and_then(Value::as_bool).unwrap_or(false);
+    match state.store.import_remotes(&body, replace) {
+        Ok(remotes) => (StatusCode::OK, Json(json!({ "ok": true, "remotes": remotes }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_get_settings(State(state): State<AppState>) -> impl IntoResponse {
+    let settings = state.db.get_settings();
+    let active_port = *state.active_port.lock().expect("port lock");
+    let active_host = state.active_host.lock().expect("host lock").clone();
+    let lan_ip = lan::get_lan_ip();
+    Json(json!({
+        "ok": true,
+        "settings": settings,
+        "active_port": active_port,
+        "active_host": active_host,
+        "lan_url": format!("http://{lan_ip}:{active_port}"),
+        "local_url": format!("http://127.0.0.1:{active_port}"),
+        "data_dir": state.store.path().parent().map(|p| p.display().to_string()).unwrap_or_default(),
+    }))
+}
+
+async fn api_update_settings(
+    State(state): State<AppState>,
+    Json(body): Json<ServerSettings>,
+) -> impl IntoResponse {
+    match state.db.save_settings(&body) {
+        Ok(saved) => (StatusCode::OK, Json(json!({ "ok": true, "settings": saved }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_list_secrets(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "ok": true, "secrets": state.db.list_secrets() }))
+}
+
+#[derive(Deserialize)]
+struct CreateSecretBody {
+    name: String,
+    #[serde(default = "default_scope")]
+    scope: String,
+}
+
+fn default_scope() -> String {
+    "control".to_string()
+}
+
+async fn api_create_secret(
+    State(state): State<AppState>,
+    Json(body): Json<CreateSecretBody>,
+) -> impl IntoResponse {
+    match state.db.create_secret(&body.name, &body.scope) {
+        Ok((meta, raw_secret)) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "ok": true,
+                "secret": meta,
+                "plain_secret": raw_secret,
+            })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_revoke_secret(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match state.db.revoke_secret(&id) {
+        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Secret tidak ditemukan atau sudah dicabut." })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct LogsQuery {
+    #[serde(default = "default_limit")]
+    limit: usize,
+    status: Option<String>,
+    search: Option<String>,
+}
+
+fn default_limit() -> usize {
+    120
+}
+
+async fn api_list_logs(
+    State(state): State<AppState>,
+    Query(q): Query<LogsQuery>,
+) -> impl IntoResponse {
+    let (logs, stats) = state
+        .db
+        .query_logs(q.limit, q.status.as_deref(), q.search.as_deref());
+    Json(json!({ "ok": true, "logs": logs, "stats": stats }))
+}
+
+async fn api_clear_logs(State(state): State<AppState>) -> impl IntoResponse {
+    match state.db.clear_logs() {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_logs_stream(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.log_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(log) => {
+            let data = serde_json::to_string(&log).unwrap_or_default();
+            Some(Ok(Event::default().data(data)))
+        }
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn serve_spa(State(state): State<AppState>, req: Request) -> Response {
+    let raw_path = req.uri().path().trim_start_matches('/');
+    let rel = if raw_path.is_empty() {
+        "index.html"
+    } else {
+        raw_path
+    };
+
+    // Never serve SPA for unknown /api paths
+    if raw_path.starts_with("api/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Endpoint tidak ditemukan." })),
+        )
+            .into_response();
+    }
+
+    // 1. Try disk static_dir first
+    if let Some(ref dir) = state.static_dir {
+        let candidate = dir.join(rel);
+        if candidate.is_file() {
+            if let Ok(bytes) = std::fs::read(&candidate) {
+                let mime = mime_guess::from_path(&candidate).first_or_octet_stream();
+                return ([(header::CONTENT_TYPE, mime.as_ref().to_string())], bytes).into_response();
+            }
+        }
+        let fallback = dir.join("index.html");
+        if fallback.is_file() {
+            if let Ok(bytes) = std::fs::read(&fallback) {
+                return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], bytes).into_response();
+            }
+        }
+    }
+
+    // 2. Fallback to embedded frontend/dist (for single-binary Linux/macOS/Windows server)
+    #[cfg(feature = "embed-ui")]
+    {
+        if let Some(file) = EmbeddedUi::get(rel) {
+            let mime = mime_guess::from_path(rel).first_or_octet_stream();
+            return (
+                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+                file.data.into_owned(),
+            )
+                .into_response();
+        }
+        if let Some(index) = EmbeddedUi::get("index.html") {
+            return (
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                index.data.into_owned(),
+            )
+                .into_response();
+        }
+    }
+
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "ExaHome v2 API aktif. Jalankan build frontend untuk menampilkan UI web.",
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use http::Request as HttpRequest;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn auth_middleware_logs_401_cf_ip_and_200_bearer() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, initial_secret) = Db::open(dir.path()).unwrap();
+        let raw_secret = initial_secret.expect("initial admin secret");
+
+        let state = AppState::new(store, db.clone(), "internal_tok_test".to_string(), None);
+        let router = build_router(state);
+
+        // 1. Unauthenticated request with Cloudflare header -> 401 & logged
+        let mut req1 = HttpRequest::builder()
+            .uri("/api/v1/state")
+            .header("cf-connecting-ip", "203.0.113.42")
+            .header("cf-ipcountry", "ID")
+            .body(Body::empty())
+            .unwrap();
+        req1.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+        let resp1 = router.clone().oneshot(req1).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authenticated with Bearer secret -> 200 & logged
+        let mut req2 = HttpRequest::builder()
+            .uri("/api/v1/state")
+            .header("authorization", format!("Bearer {raw_secret}"))
+            .header("cf-connecting-ip", "198.51.100.7")
+            .body(Body::empty())
+            .unwrap();
+        req2.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44445))));
+        let resp2 = router.clone().oneshot(req2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+
+        // 3. Verify SQLite access_logs captured both with real IPs
+        let (logs, stats) = db.query_logs(20, None, None);
+        assert_eq!(stats.total, 2);
+        assert_eq!(stats.ok_count, 1);
+        assert_eq!(stats.denied_count, 1);
+        assert!(logs.iter().any(|l| l.client_ip == "203.0.113.42"
+            && l.country == "ID"
+            && l.auth_status == "UNAUTHORIZED"));
+        assert!(logs.iter().any(|l| l.client_ip == "198.51.100.7"
+            && l.auth_status == "OK"
+            && l.secret_name == "Default Admin Secret"));
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_and_revoke_work() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        let (meta, raw_ctrl) = db.create_secret("HP Test", "control").unwrap();
+
+        let state = AppState::new(store, db.clone(), "int_tok".to_string(), None);
+        let router = build_router(state);
+
+        // Revoke secret -> 401
+        assert!(db.revoke_secret(&meta.id).unwrap());
+        let mut req = HttpRequest::builder()
+            .uri("/api/v1/state")
+            .header("x-exahome-secret", &raw_ctrl)
+            .header("cf-connecting-ip", "192.0.2.50")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
+        assert_eq!(
+            router.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Spam bad secrets -> eventually 429
+        let mut got_429 = false;
+        for _ in 0..12 {
+            let mut r = HttpRequest::builder()
+                .uri("/api/v1/state")
+                .header("x-exahome-secret", "wrong")
+                .header("cf-connecting-ip", "192.0.2.99")
+                .body(Body::empty())
+                .unwrap();
+            r.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
+            if router.clone().oneshot(r).await.unwrap().status() == StatusCode::TOO_MANY_REQUESTS {
+                got_429 = true;
+                break;
+            }
+        }
+        assert!(got_429);
+    }
+
+    #[tokio::test]
+    async fn openapi_and_docs_are_public() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        let state = AppState::new(store, db, "int_tok".to_string(), None);
+        let router = build_router(state);
+
+        let r1 = router
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/api/v1/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(r1.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let spec: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(spec["openapi"], "3.1.0");
+        assert_eq!(spec["info"]["version"], "2.0.0");
+
+        let r2 = router
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/docs")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+    }
+}

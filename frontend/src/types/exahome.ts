@@ -1,0 +1,185 @@
+export interface Device {
+  id: string;
+  name: string;
+  ip: string;
+  local_key?: string;
+  has_key: boolean;
+  version: string;
+  product_key: string;
+  control_type: number;
+  category: string;
+  last_seen: string;
+}
+
+export interface MacroStep {
+  button_id: string;
+  delay_ms: number;
+}
+
+export type ButtonKind = 'ir' | 'rf' | 'dp' | 'macro';
+export type ButtonColor = 'default' | 'red' | 'green' | 'blue' | 'amber' | 'purple';
+export type PowerRule = '' | 'ON' | 'OFF' | 'TOGGLE';
+
+export interface RemoteButton {
+  id: string;
+  label: string;
+  icon: string;
+  color: ButtonColor;
+  kind: ButtonKind;
+  code: string;
+  repeat: number;
+  rf_freq: string;
+  rf_times: number;
+  dp_id: string;
+  dp_value: string;
+  steps: MacroStep[];
+  state_power: PowerRule;
+  state_mode: string;
+  notes: string;
+}
+
+export interface AcState {
+  temp: number;
+  mode: 'cool' | 'auto' | 'dry' | 'fan' | 'heat';
+  fan: 'auto' | 'low' | 'med' | 'high';
+}
+
+export interface HistoryEntry {
+  label: string;
+  icon: string;
+  power: string;
+  mode: string;
+  source: string;
+  at: string;
+}
+
+export interface RemoteState {
+  last_button_id: string;
+  last_label: string;
+  last_icon: string;
+  power: '' | 'ON' | 'OFF';
+  mode: string;
+  ac?: AcState;
+  updated_at: string;
+  source: '' | 'press' | 'sync';
+  history: HistoryEntry[];
+}
+
+export interface Remote {
+  id: string;
+  name: string;
+  icon: string;
+  device_id: string;
+  columns: number;
+  ac_protocol: '' | 'midea';
+  notes: string;
+  buttons: RemoteButton[];
+  state: RemoteState;
+  created_at: string;
+}
+
+export interface TemplateSummary {
+  key: string;
+  label: string;
+  description: string;
+  icon: string;
+  columns: number;
+  button_count: number;
+}
+
+export interface HomeStatePayload {
+  devices: Device[];
+  remotes: Remote[];
+  templates: TemplateSummary[];
+  lan_ip: string;
+  lan_url: string;
+  port: number;
+  bind_host: string;
+}
+
+export interface ScanDevice {
+  id: string;
+  ip: string;
+  version: string;
+  product_key: string;
+  udp_port: number;
+}
+
+export interface ScanResult {
+  devices: ScanDevice[];
+  apps: Array<{ ip: string; udp_port: number }>;
+  errors: string[];
+  duration_s: number;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  auth_status: string;
+  secret_name: string;
+  scope: string;
+  require_secret: boolean;
+}
+
+export interface DesktopBootstrap {
+  apiBaseUrl: string;
+  internalToken: string;
+  isDesktop: boolean;
+  dataDir: string;
+  lanUrl: string;
+  serverRunning: boolean;
+  port: number;
+  bindHost: string;
+}
+
+export interface ServerSettings {
+  bind_host: string;
+  port: number;
+  require_secret: boolean;
+  trust_proxy_headers: boolean;
+  auto_start_server: boolean;
+  log_retention: number;
+}
+
+export interface ServerSettingsPayload {
+  ok: boolean;
+  settings: ServerSettings;
+  active_port: number;
+  active_host: string;
+  lan_url: string;
+  local_url: string;
+  data_dir: string;
+}
+
+export type SecretScope = 'admin' | 'control' | 'readonly';
+
+export interface ApiSecret {
+  id: string;
+  name: string;
+  prefix: string;
+  scope: SecretScope;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface AccessLog {
+  id: number;
+  ts: string;
+  client_ip: string;
+  country: string;
+  method: string;
+  path: string;
+  action: string;
+  auth_status: string;
+  secret_name: string;
+  status_code: number;
+  latency_ms: number;
+  user_agent: string;
+}
+
+export interface LogStats {
+  total: number;
+  ok_count: number;
+  denied_count: number;
+  rate_limited_count: number;
+}

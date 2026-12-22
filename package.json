@@ -1,0 +1,19 @@
+{
+  "name": "exahome",
+  "private": true,
+  "version": "2.0.0",
+  "description": "ExaHome — Local Smart-Home Command Center (Desktop + Headless Server)",
+  "scripts": {
+    "dev:fe": "npm --prefix frontend run dev",
+    "dev:be": "cargo run -p exahome-backend -- serve --port 5050 --data-dir ./data",
+    "dev:desktop": "tauri dev",
+    "build:fe": "npm --prefix frontend run build",
+    "lint:fe": "npm --prefix frontend run lint",
+    "build:server": "npm run build:fe && cargo build --release -p exahome-backend --features embed-ui",
+    "build:desktop": "tauri build",
+    "test:be": "cargo test --workspace"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

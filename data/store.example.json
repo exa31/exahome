@@ -1,0 +1,56 @@
+{
+  "devices": [
+    {
+      "id": "your_tuya_device_id",
+      "name": "Tuya Wi-Fi IR+RF Blaster",
+      "ip": "192.168.1.11",
+      "local_key": "your_16_char_key",
+      "version": "3.3",
+      "product_key": "your_product_key",
+      "control_type": 1,
+      "category": "wnykq",
+      "last_seen": ""
+    }
+  ],
+  "remotes": [
+    {
+      "id": "rem_example_ac",
+      "name": "AC Kamar",
+      "icon": "❄️",
+      "device_id": "your_tuya_device_id",
+      "columns": 3,
+      "ac_protocol": "midea",
+      "notes": "Smart AC Midea (17°C–30°C ±1°C otomatis).",
+      "buttons": [
+        {
+          "id": "btn_swing",
+          "label": "Swing",
+          "icon": "↕",
+          "color": "default",
+          "kind": "ir",
+          "code": "",
+          "repeat": 1,
+          "rf_freq": "0",
+          "rf_times": 6,
+          "dp_id": "",
+          "dp_value": "",
+          "steps": [],
+          "state_power": "",
+          "state_mode": "",
+          "notes": ""
+        }
+      ],
+      "state": {
+        "last_button_id": "",
+        "last_label": "",
+        "last_icon": "",
+        "power": "",
+        "mode": "",
+        "updated_at": "",
+        "source": "",
+        "history": []
+      },
+      "created_at": ""
+    }
+  ]
+}

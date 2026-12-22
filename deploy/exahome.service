@@ -1,0 +1,15 @@
+[Unit]
+Description=ExaHome v2 — Local Smart-Home Command Center
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/exahome
+ExecStart=/opt/exahome/exahome-server serve --host 0.0.0.0 --port 5050 --data-dir /opt/exahome/data
+Restart=always
+RestartSec=3
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target
