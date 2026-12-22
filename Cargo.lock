@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "exahome-backend"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1078,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "exahome-desktop"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "exahome-backend",
  "hex",

@@ -176,7 +176,8 @@ async fn execute(cli: Cli, fallback_data_dir: PathBuf) {
                 candidate.is_dir().then_some(candidate)
             });
 
-            let state = AppState::new(store, db, String::new(), resolved_static);
+            let internal_token = db.internal_token();
+            let state = AppState::new(store, db, internal_token, resolved_static);
             let handle = ServerHandle::new(state);
             handle
                 .start(&bind_host, bind_port)
@@ -184,7 +185,10 @@ async fn execute(cli: Cli, fallback_data_dir: PathBuf) {
 
             let lan_ip = lan::get_lan_ip();
             println!("======================================================");
-            println!("  ExaHome v2.2 — Local Smart-Home Command Center");
+            println!(
+                "  ExaHome v{} — Local Smart-Home Command Center",
+                env!("CARGO_PKG_VERSION")
+            );
             println!("  Lokal   : http://127.0.0.1:{bind_port}");
             println!("  LAN/HP  : http://{lan_ip}:{bind_port}");
             println!("  Docs    : http://127.0.0.1:{bind_port}/docs");

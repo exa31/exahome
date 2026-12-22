@@ -5,6 +5,12 @@ All notable changes to **ExaHome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.3] - 2026-12-22
+
+### Fixed
+- **Persistent Machine `internal_token` Across Desktop & CLI**: Stored `internal_token` inside SQLite `meta` (`exahome.db`) and shared it across both `ExaHome.app`/`ExaHome.exe` and `exahome serve` / `exahome-server`, preventing `401 Akses ditolak: Secret ExaHome tidak valid atau belum diisi.` when opening a second desktop window while another instance or CLI server is already listening on port `5050`.
+- **Local Desktop PIN Verification**: Added `/api/v1/auth/verify-pin` to `is_public_api` with a strict `is_direct_local_request` guard (`403` for proxied/tunnel requests), ensuring unlocking the desktop screen with Master PIN never fails with a secret error.
+
 ## [2.2.2] - 2026-12-22
 
 ### Fixed

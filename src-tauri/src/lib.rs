@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use exahome_core::tuya::lan;
 use exahome_core::{AppState, Db, ServerHandle, Store};
-use rand::RngCore;
 use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -108,9 +107,7 @@ pub fn run() {
             let (db, _initial) = Db::open(&data_dir).expect("Failed to open exahome.db");
             let settings = db.get_settings();
 
-            let mut tok_bytes = [0u8; 24];
-            rand::thread_rng().fill_bytes(&mut tok_bytes);
-            let internal_token = hex::encode(tok_bytes);
+            let internal_token = db.internal_token();
 
             let app_state = AppState::new(store, db, internal_token.clone(), None);
             let handle = Arc::new(ServerHandle::new(app_state.clone()));

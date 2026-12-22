@@ -220,7 +220,13 @@ fn is_public_api(path: &str) -> bool {
     let p = path.strip_prefix("/api/v1").unwrap_or(path);
     matches!(
         p,
-        "/health" | "/openapi.json" | "/auth/status" | "/auth/login" | "/auth/logout" | "/auth/setup"
+        "/health"
+            | "/openapi.json"
+            | "/auth/status"
+            | "/auth/login"
+            | "/auth/logout"
+            | "/auth/setup"
+            | "/auth/verify-pin"
     )
 }
 
@@ -604,6 +610,13 @@ async fn api_verify_pin(
     headers: axum::http::HeaderMap,
     Json(body): Json<PinVerifyBody>,
 ) -> Response {
+    if !is_direct_local_request(&headers, peer, &state.internal_token) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Verifikasi PIN desktop hanya diizinkan dari akses lokal." })),
+        )
+            .into_response();
+    }
     let settings = state.db.get_settings();
     let (client_ip, _) = extract_client_ip(&headers, Some(peer), settings.trust_proxy_headers);
     if state.rate_limiter.is_limited(&client_ip) {
@@ -1768,5 +1781,70 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["authenticated"], true);
         assert_eq!(v["auth_status"], "LOCAL_APP");
+    }
+
+    #[tokio::test]
+    async fn shared_internal_token_and_local_verify_pin() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db1, _) = Db::open(dir.path()).unwrap();
+        let (db2, _) = Db::open(dir.path()).unwrap();
+
+        let tok1 = db1.internal_token();
+        let tok2 = db2.internal_token();
+        assert!(!tok1.is_empty());
+        assert_eq!(tok1, tok2);
+
+        db1.set_pin(Some("246810"), Some(true), false).unwrap();
+        let router = build_router(AppState::new(store, db1, tok1, None));
+
+        // 1. Proxied request must be blocked with 403
+        let mut remote_req = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/verify-pin")
+            .header("content-type", "application/json")
+            .header("cf-connecting-ip", "203.0.113.9")
+            .body(Body::from(r#"{"pin":"246810"}"#))
+            .unwrap();
+        remote_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4441))));
+        assert_eq!(
+            router.clone().oneshot(remote_req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // 2. Wrong PIN from loopback returns 401 "PIN salah." (not secret error)
+        let mut bad_req = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/verify-pin")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"pin":"000000"}"#))
+            .unwrap();
+        bad_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4442))));
+        let bad_resp = router.clone().oneshot(bad_req).await.unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+        let bad_body = axum::body::to_bytes(bad_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let bad_json: Value = serde_json::from_slice(&bad_body).unwrap();
+        assert_eq!(bad_json["error"], "PIN salah.");
+
+        // 3. Correct PIN from loopback returns 200 without Bearer secret
+        let mut ok_req = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/verify-pin")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"pin":"246810"}"#))
+            .unwrap();
+        ok_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4443))));
+        assert_eq!(
+            router.oneshot(ok_req).await.unwrap().status(),
+            StatusCode::OK
+        );
     }
 }

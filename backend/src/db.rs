@@ -324,6 +324,31 @@ impl Db {
         k
     }
 
+    pub fn internal_token(&self) -> String {
+        let c = self.conn.lock().expect("db lock");
+        let existing: Option<String> = c
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'internal_token'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if let Some(tok) = existing {
+            if !tok.trim().is_empty() {
+                return tok;
+            }
+        }
+        let mut bytes = [0u8; 24];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        let tok = hex::encode(bytes);
+        let _ = c.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('internal_token', ?1)",
+            params![tok],
+        );
+        tok
+    }
+
     pub fn get_settings(&self) -> ServerSettings {
         let c = self.conn.lock().expect("db lock");
         c.query_row(
