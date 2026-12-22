@@ -1,4 +1,4 @@
-# ExaHome API Reference (`v2.0.0`)
+# ExaHome API Reference (`v2.1.0`)
 
 Semua endpoint operasional berada di bawah prefix **`/api/v1`**.
 
@@ -41,8 +41,10 @@ Secara default (`require_secret: true`), semua endpoint `/api/v1/*` **wajib dive
 | `GET` | `/api/v1/openapi.json` | Schema OpenAPI 3.1.0 |
 | `GET` | `/docs` | Interactive API Reference (Scalar UI) |
 | `GET` | `/api/v1/auth/status` | Cek status autentikasi saat ini |
-| `POST` | `/api/v1/auth/login` | Login dengan `{ "secret": "exh_..." }` (set cookie `HttpOnly`) |
+| `POST` | `/api/v1/auth/setup` | First-time setup (hanya lokal `127.0.0.1`/desktop saat `needs_setup: true`, opsional atur Master PIN) |
+| `POST` | `/api/v1/auth/login` | Login dengan `{ "secret": "exh_..." }` atau `{ "pin": "..." }` (set cookie `HttpOnly`) |
 | `POST` | `/api/v1/auth/logout` | Hapus session cookie |
+| `POST` | `/api/v1/auth/verify-pin` | Verifikasi Master PIN untuk layar kunci desktop |
 
 ### Remotes, Tombol, Status & Smart AC Midea
 
@@ -82,6 +84,7 @@ Secara default (`require_secret: true`), semua endpoint `/api/v1/*` **wajib dive
 | Method | Path | Deskripsi |
 |---|---|---|
 | `GET` / `PUT` | `/api/v1/server/settings` | Baca/simpan `bind_host`, `port`, `require_secret`, `trust_proxy_headers`, `log_retention` |
+| `PUT` | `/api/v1/security/pin` | Atur, ganti, toggle kunci desktop, atau hapus Master PIN (`{ pin?, desktop_lock_enabled?, clear? }`) |
 | `GET` | `/api/v1/secrets` | Daftar metadata secret (hash SHA-256 tidak pernah diekspos) |
 | `POST` | `/api/v1/secrets` | Buat secret baru (`{ name, scope }`) — plaintext hanya dikembalikan **1x** |
 | `DELETE` | `/api/v1/secrets/{id}` | Revoke secret seketika |

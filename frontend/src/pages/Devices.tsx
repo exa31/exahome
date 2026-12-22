@@ -8,8 +8,8 @@ import { TabPanel, TabView } from 'primereact/tabview';
 import { Tag } from 'primereact/tag';
 import type { Toast } from 'primereact/toast';
 import type { FormEvent, RefObject } from 'react';
-import { useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 
 import { homeApi } from '@/api';
 import { useHomeStore } from '@/stores';
@@ -21,7 +21,9 @@ interface OutletCtx {
 
 export default function Devices() {
   const { toastRef } = useOutletContext<OutletCtx>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { loading, scanning, devices, scanLan, fetchState } = useHomeStore();
+  const autoOpenedRef = useRef(false);
 
   const [showDlg, setShowDlg] = useState(false);
   const [devId, setDevId] = useState('');
@@ -114,6 +116,23 @@ export default function Devices() {
   };
 
   const activeInspId = inspDevId || devices[0]?.id || '';
+
+  useEffect(() => {
+    if (loading || autoOpenedRef.current || searchParams.get('setup') !== 'key') {
+      return;
+    }
+    autoOpenedRef.current = true;
+    const missing = devices.find((d) => !d.has_key) || devices[0] || null;
+    setEditingExisting(Boolean(missing));
+    setDevId(missing?.id || '');
+    setDevName(missing?.name || '');
+    setDevIp(missing?.ip || '');
+    setDevKey(missing?.local_key || '');
+    setDevVer(missing?.version || '3.3');
+    setDevCt(missing?.control_type || 0);
+    setShowDlg(true);
+    setSearchParams({}, { replace: true });
+  }, [loading, devices, searchParams, setSearchParams]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -292,9 +311,14 @@ export default function Devices() {
           </TabPanel>
           <TabPanel header="Tarik via Tuya Cloud">
             <form onSubmit={handleCloudPull} className="flex flex-col gap-3">
-              <p className="text-xs text-slate-500">
-                Cukup sekali tarik dari iot.tuya.com. Setelah tersimpan, ExaHome 100% lokal tanpa cloud.
-              </p>
+              <div className="exa-card-soft p-3 text-xs text-slate-600 dark:text-slate-300 flex flex-col gap-1">
+                <p className="font-bold">Cara ambil 1x saja di iot.tuya.com:</p>
+                <ol className="list-decimal pl-4 space-y-0.5 m-0">
+                  <li>Buat Cloud Project gratis (Data Center: <strong>Singapore / sg</strong>).</li>
+                  <li>Buka tab <em>Devices → Link App Account</em> &amp; scan QR pakai Smart Life / Tuya Smart.</li>
+                  <li>Salin <strong>Access ID</strong> &amp; <strong>Access Secret</strong> dari tab Overview lalu tempel di bawah.</li>
+                </ol>
+              </div>
               <Dropdown
                 value={cloudRegion}
                 options={[

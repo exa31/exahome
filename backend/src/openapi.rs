@@ -7,7 +7,7 @@ pub fn openapi_spec() -> Value {
         "openapi": "3.1.0",
         "info": {
             "title": "ExaHome API",
-            "version": "2.0.0",
+            "version": "2.1.0",
             "description": "Local Smart-Home Command Center API — Pure-Rust Tuya IR/RF Controller, Smart Midea AC Encoder, Tunnel Secret Authentication, and Real-Time Access Logs.",
             "license": {
                 "name": "MIT",
@@ -122,6 +122,28 @@ pub fn openapi_spec() -> Value {
                     "tags": ["Auth & System"],
                     "summary": "Clear session cookie",
                     "responses": { "200": { "description": "Logged out" } }
+                }
+            },
+            "/api/v1/auth/setup": {
+                "post": {
+                    "tags": ["Auth & System"],
+                    "summary": "First-time setup wizard (local/desktop only, optional Master PIN)",
+                    "security": [],
+                    "responses": { "200": { "description": "Setup completed" }, "403": { "description": "Already completed or remote origin" } }
+                }
+            },
+            "/api/v1/auth/verify-pin": {
+                "post": {
+                    "tags": ["Auth & System"],
+                    "summary": "Verify Master PIN for desktop app lock screen",
+                    "responses": { "200": { "description": "PIN valid" }, "401": { "description": "Invalid PIN" } }
+                }
+            },
+            "/api/v1/security/pin": {
+                "put": {
+                    "tags": ["Security & Logs"],
+                    "summary": "Set, change, toggle desktop lock, or clear Master PIN (admin)",
+                    "responses": { "200": { "description": "PIN settings updated" } }
                 }
             },
             "/api/v1/state": {

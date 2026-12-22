@@ -10,13 +10,17 @@ import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
 
 import App from './App.tsx';
 import DashboardLayout from './layouts/DashboardLayout.tsx';
-import { Devices, Logs, Remotes, Security, Unlock } from './pages';
+import { Devices, Logs, Remotes, Security, Setup, Unlock } from './pages';
 
 const router = createBrowserRouter([
   {
     path: '/',
     element: <App />,
     children: [
+      {
+        path: 'setup',
+        element: <Setup />,
+      },
       {
         path: 'unlock',
         element: <Unlock />,

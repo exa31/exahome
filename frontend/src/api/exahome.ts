@@ -21,8 +21,24 @@ import { apiRequest, getApiBaseUrl } from './client';
 export const authApi = {
   status: (): Promise<ApiResult<AuthStatus>> =>
     apiRequest<AuthStatus>('/api/v1/auth/status', { skipAuthRedirect: true }),
+  setup: (payload: {
+    pin?: string;
+    desktop_lock_enabled?: boolean;
+    create_secret_name?: string;
+    skip?: boolean;
+  }): Promise<
+    ApiResult<{
+      ok: boolean;
+      has_pin: boolean;
+      desktop_lock_enabled: boolean;
+      plain_secret?: string | null;
+      error?: string;
+    }>
+  > => apiRequest('/api/v1/auth/setup', { method: 'POST', body: payload, skipAuthRedirect: true }),
   login: (secret: string): Promise<ApiResult<{ ok: boolean; secret_name?: string; scope?: string; error?: string }>> =>
     apiRequest('/api/v1/auth/login', { method: 'POST', body: { secret }, skipAuthRedirect: true }),
+  verifyPin: (pin: string): Promise<ApiResult<{ ok: boolean; error?: string }>> =>
+    apiRequest('/api/v1/auth/verify-pin', { method: 'POST', body: { pin }, skipAuthRedirect: true }),
   logout: (): Promise<ApiResult<{ ok: boolean }>> =>
     apiRequest('/api/v1/auth/logout', { method: 'POST', skipAuthRedirect: true }),
 };
@@ -129,6 +145,12 @@ export const securityApi = {
     apiRequest('/api/v1/secrets', { method: 'POST', body: { name, scope } }),
   revokeSecret: (id: string): Promise<ApiResult<{ ok: boolean }>> =>
     apiRequest(`/api/v1/secrets/${id}`, { method: 'DELETE' }),
+  updatePin: (payload: {
+    pin?: string;
+    desktop_lock_enabled?: boolean;
+    clear?: boolean;
+  }): Promise<ApiResult<{ ok: boolean; has_pin: boolean; desktop_lock_enabled: boolean; error?: string }>> =>
+    apiRequest('/api/v1/security/pin', { method: 'PUT', body: payload }),
 };
 
 export const logsApi = {

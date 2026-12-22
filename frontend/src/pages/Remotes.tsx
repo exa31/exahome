@@ -10,7 +10,7 @@ import { Tag } from 'primereact/tag';
 import type { Toast } from 'primereact/toast';
 import type { FormEvent, RefObject } from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 
 import { homeApi } from '@/api';
 import { useHomeStore } from '@/stores';
@@ -57,16 +57,21 @@ function getAcState(rem: Remote): AcState {
 }
 
 export default function Remotes() {
+  const navigate = useNavigate();
   const { toastRef } = useOutletContext<OutletCtx>();
   const {
     loading,
+    scanning,
     devices,
     remotes,
     templates,
     selectedRemoteId,
     editMode,
+    autoScanned,
     setSelectedRemoteId,
     setEditMode,
+    markAutoScanned,
+    scanLan,
     fetchState,
     patchRemoteState,
   } = useHomeStore();
@@ -130,6 +135,35 @@ export default function Remotes() {
     },
     [],
   );
+
+  // Auto-scan LAN once on fresh install when no devices exist yet
+  useEffect(() => {
+    if (loading || autoScanned || devices.length > 0 || scanning) {
+      return;
+    }
+    markAutoScanned();
+    toastRef.current?.show({
+      severity: 'info',
+      summary: 'Mencari Perangkat Tuya...',
+      detail: 'Belum ada perangkat tersimpan — memindai jaringan LAN otomatis (6 dtk).',
+      life: 4000,
+    });
+    void scanLan().then((res) => {
+      if (res.error) {
+        toastRef.current?.show({ severity: 'error', summary: 'Auto-Scan Gagal', detail: res.error, life: 4000 });
+        return;
+      }
+      toastRef.current?.show({
+        severity: res.found > 0 ? 'success' : 'info',
+        summary: 'Auto-Scan Selesai',
+        detail:
+          res.found > 0
+            ? `${res.found} perangkat Tuya ditemukan! Isi Local Key untuk mulai kontrol lokal.`
+            : 'Belum ada perangkat Tuya terdeteksi. Pastikan satu Wi-Fi atau tambah manual di Devices.',
+        life: 5000,
+      });
+    });
+  }, [loading, autoScanned, devices.length, scanning, markAutoScanned, scanLan, toastRef]);
 
   const notify = (severity: 'success' | 'info' | 'warn' | 'error', summary: string, detail?: string) => {
     toastRef.current?.show({ severity, summary, detail, life: severity === 'error' ? 4500 : 2500 });
@@ -553,6 +587,29 @@ export default function Remotes() {
 
       {/* Main remote canvas */}
       <section className="flex flex-col gap-5 min-w-0">
+        {(!targetDevice || !targetDevice.has_key) && (
+          <div className="exa-card p-4 border-amber-500/45 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <i className="pi pi-exclamation-triangle text-amber-500 text-lg mt-0.5 shrink-0" />
+              <div>
+                <p className="text-sm font-bold">
+                  {targetDevice ? `Local Key belum diisi untuk ${targetDevice.name}` : 'Belum ada perangkat Tuya terdaftar'}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  Isi 16 karakter <code>local_key</code> manual atau tarik 1x dari Tuya Cloud agar bisa kontrol &amp; rekam IR/RF secara lokal.
+                </p>
+              </div>
+            </div>
+            <Button
+              label="Isi / Tarik Local Key"
+              icon="pi pi-key"
+              size="small"
+              severity="warning"
+              onClick={() => navigate('/devices?setup=key')}
+            />
+          </div>
+        )}
+
         {!activeRemote ? (
           <div className="exa-card p-12 text-center flex flex-col items-center gap-3">
             <span className="text-5xl">🎛️</span>

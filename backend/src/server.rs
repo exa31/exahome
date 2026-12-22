@@ -174,7 +174,16 @@ fn describe_action(method: &str, path: &str) -> String {
         return "Scan LAN Tuya".to_string();
     }
     if path.ends_with("/auth/login") {
-        return "Login Secret".to_string();
+        return "Login Secret / PIN".to_string();
+    }
+    if path.ends_with("/auth/setup") {
+        return "First-Time Setup".to_string();
+    }
+    if path.ends_with("/auth/verify-pin") {
+        return "Verifikasi PIN Desktop".to_string();
+    }
+    if path.starts_with("/api/v1/security/pin") {
+        return "Ubah Master PIN".to_string();
     }
     if path.starts_with("/api/v1/secrets") {
         return match method {
@@ -211,7 +220,7 @@ fn is_public_api(path: &str) -> bool {
     let p = path.strip_prefix("/api/v1").unwrap_or(path);
     matches!(
         p,
-        "/health" | "/openapi.json" | "/auth/status" | "/auth/login" | "/auth/logout"
+        "/health" | "/openapi.json" | "/auth/status" | "/auth/login" | "/auth/logout" | "/auth/setup"
     )
 }
 
@@ -354,8 +363,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(api_health))
         .route("/openapi.json", get(api_openapi))
         .route("/auth/status", get(api_auth_status))
+        .route("/auth/setup", post(api_auth_setup))
         .route("/auth/login", post(api_auth_login))
         .route("/auth/logout", post(api_auth_logout))
+        .route("/auth/verify-pin", post(api_verify_pin))
+        .route("/security/pin", put(api_update_pin))
         // State & scan
         .route("/state", get(api_state))
         .route("/scan", post(api_scan))
@@ -433,7 +445,7 @@ async fn api_health(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({
         "ok": true,
         "service": "ExaHome",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "port": *state.active_port.lock().expect("port lock"),
     }))
 }
@@ -460,12 +472,184 @@ async fn api_auth_status(State(state): State<AppState>, req: Request) -> impl In
         "secret_name": ctx.secret_name,
         "scope": ctx.scope,
         "require_secret": settings.require_secret,
+        "needs_setup": state.db.needs_setup(),
+        "has_pin": state.db.has_pin(),
+        "desktop_lock_enabled": state.db.desktop_lock_enabled(),
     }))
+}
+
+fn is_direct_local_request(
+    headers: &axum::http::HeaderMap,
+    peer: SocketAddr,
+    internal_token: &str,
+) -> bool {
+    if !internal_token.is_empty() {
+        if let Some(tok) = headers.get("x-exahome-internal").and_then(|v| v.to_str().ok()) {
+            if crate::auth::constant_time_eq(tok.trim().as_bytes(), internal_token.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    let has_proxy = headers.contains_key("cf-connecting-ip") || headers.contains_key("x-forwarded-for");
+    peer.ip().is_loopback() && !has_proxy
+}
+
+#[derive(Deserialize)]
+struct SetupBody {
+    pin: Option<String>,
+    desktop_lock_enabled: Option<bool>,
+    create_secret_name: Option<String>,
+    #[serde(default)]
+    skip: bool,
+}
+
+async fn api_auth_setup(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<SetupBody>,
+) -> Response {
+    if !state.db.needs_setup() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Setup awal sudah selesai." })),
+        )
+            .into_response();
+    }
+
+    let has_valid_header = crate::auth::extract_header_secret(&headers)
+        .and_then(|raw| state.db.verify_raw_secret(&raw))
+        .is_some();
+
+    if !is_direct_local_request(&headers, peer, &state.internal_token) && !has_valid_header {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Setup awal hanya boleh dilakukan dari akses lokal (127.0.0.1) atau aplikasi desktop." })),
+        )
+            .into_response();
+    }
+
+    if !body.skip {
+        if let Some(ref pin) = body.pin {
+            if !pin.trim().is_empty() {
+                if let Err(e) = state.db.set_pin(Some(pin), body.desktop_lock_enabled, false) {
+                    return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response();
+                }
+            }
+        }
+    }
+
+    let mut plain_secret: Option<String> = None;
+    if let Some(ref sec_name) = body.create_secret_name {
+        if !sec_name.trim().is_empty() {
+            if let Ok((_, raw)) = state.db.create_secret(sec_name.trim(), "control") {
+                plain_secret = Some(raw);
+            }
+        }
+    }
+
+    state.db.mark_setup_completed();
+
+    let cookie_subject = if state.db.has_pin() {
+        "__pin__".to_string()
+    } else {
+        state
+            .db
+            .list_secrets()
+            .into_iter()
+            .find(|s| s.revoked_at.is_none())
+            .map(|s| s.id)
+            .unwrap_or_default()
+    };
+
+    let mut resp = Json(json!({
+        "ok": true,
+        "has_pin": state.db.has_pin(),
+        "desktop_lock_enabled": state.db.desktop_lock_enabled(),
+        "plain_secret": plain_secret,
+    }))
+    .into_response();
+
+    if !cookie_subject.is_empty() {
+        let val = make_session_cookie_value(&state.cookie_key, &cookie_subject);
+        let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, hv);
+        }
+    }
+    resp
+}
+
+#[derive(Deserialize)]
+struct PinVerifyBody {
+    pin: String,
+}
+
+async fn api_verify_pin(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<PinVerifyBody>,
+) -> Response {
+    let settings = state.db.get_settings();
+    let (client_ip, _) = extract_client_ip(&headers, Some(peer), settings.trust_proxy_headers);
+    if state.rate_limiter.is_limited(&client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "Terlalu banyak percobaan PIN salah. Tunggu 1 menit." })),
+        )
+            .into_response();
+    }
+    if state.db.verify_pin(&body.pin) {
+        state.rate_limiter.reset(&client_ip);
+        (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    } else {
+        state.rate_limiter.record_failure(&client_ip);
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "PIN salah." })),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct PinUpdateBody {
+    pin: Option<String>,
+    desktop_lock_enabled: Option<bool>,
+    #[serde(default)]
+    clear: bool,
+}
+
+async fn api_update_pin(
+    State(state): State<AppState>,
+    Json(body): Json<PinUpdateBody>,
+) -> impl IntoResponse {
+    match state
+        .db
+        .set_pin(body.pin.as_deref(), body.desktop_lock_enabled, body.clear)
+    {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "has_pin": state.db.has_pin(),
+                "desktop_lock_enabled": state.db.desktop_lock_enabled(),
+            })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
 }
 
 #[derive(Deserialize)]
 struct LoginBody {
+    #[serde(default)]
     secret: String,
+    #[serde(default)]
+    pin: String,
 }
 
 async fn api_auth_login(
@@ -483,27 +667,50 @@ async fn api_auth_login(
         )
             .into_response();
     }
-    let Some(sec) = state.db.verify_raw_secret(&body.secret) else {
-        state.rate_limiter.record_failure(&client_ip);
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "Secret tidak valid atau sudah dicabut." })),
-        )
-            .into_response();
+    let credential = if !body.secret.trim().is_empty() {
+        body.secret.trim()
+    } else {
+        body.pin.trim()
     };
-    state.rate_limiter.reset(&client_ip);
-    let val = make_session_cookie_value(&state.cookie_key, &sec.id);
-    let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
-    let mut resp = Json(json!({
-        "ok": true,
-        "secret_name": sec.name,
-        "scope": sec.scope,
-    }))
-    .into_response();
-    if let Ok(hv) = HeaderValue::from_str(&cookie) {
-        resp.headers_mut().insert(header::SET_COOKIE, hv);
+
+    if let Some(sec) = state.db.verify_raw_secret(credential) {
+        state.rate_limiter.reset(&client_ip);
+        let val = make_session_cookie_value(&state.cookie_key, &sec.id);
+        let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
+        let mut resp = Json(json!({
+            "ok": true,
+            "secret_name": sec.name,
+            "scope": sec.scope,
+        }))
+        .into_response();
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, hv);
+        }
+        return resp;
     }
-    resp
+
+    if state.db.verify_pin(credential) {
+        state.rate_limiter.reset(&client_ip);
+        let val = make_session_cookie_value(&state.cookie_key, "__pin__");
+        let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
+        let mut resp = Json(json!({
+            "ok": true,
+            "secret_name": "Master PIN",
+            "scope": "admin",
+        }))
+        .into_response();
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, hv);
+        }
+        return resp;
+    }
+
+    state.rate_limiter.record_failure(&client_ip);
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "ok": false, "error": "Secret atau PIN tidak valid." })),
+    )
+        .into_response()
 }
 
 async fn api_auth_logout() -> Response {
@@ -1389,7 +1596,7 @@ mod tests {
             .unwrap();
         let spec: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
-        assert_eq!(spec["info"]["version"], "2.0.0");
+        assert_eq!(spec["info"]["version"], "2.1.0");
 
         let r2 = router
             .oneshot(
@@ -1401,5 +1608,114 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r2.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn first_time_setup_and_master_pin_flow() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        assert!(db.needs_setup());
+
+        let state = AppState::new(store, db.clone(), "int_tok".to_string(), None);
+        let router = build_router(state);
+
+        // 1. Proxied remote request MUST be blocked from /auth/setup
+        let mut remote_setup = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/setup")
+            .header("content-type", "application/json")
+            .header("cf-connecting-ip", "203.0.113.99")
+            .body(Body::from(r#"{"pin":"123456","desktop_lock_enabled":true}"#))
+            .unwrap();
+        remote_setup
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3333))));
+        assert_eq!(
+            router.clone().oneshot(remote_setup).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // 2. Direct loopback setup succeeds and sets Master PIN
+        let mut local_setup = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/setup")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"pin":"123456","desktop_lock_enabled":true}"#))
+            .unwrap();
+        local_setup
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3333))));
+        let setup_resp = router.clone().oneshot(local_setup).await.unwrap();
+        assert_eq!(setup_resp.status(), StatusCode::OK);
+        assert!(!db.needs_setup());
+        assert!(db.has_pin());
+        assert!(db.desktop_lock_enabled());
+
+        // 3. Login with wrong PIN -> 401
+        let mut bad_login = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"secret":"999999"}"#))
+            .unwrap();
+        bad_login
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3334))));
+        assert_eq!(
+            router.clone().oneshot(bad_login).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 4. Login with valid PIN -> 200 + cookie works on /state
+        let mut ok_login = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"secret":"123456"}"#))
+            .unwrap();
+        ok_login
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3335))));
+        let ok_resp = router.clone().oneshot(ok_login).await.unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let cookie = ok_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let mut st_req = HttpRequest::builder()
+            .uri("/api/v1/state")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        st_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3336))));
+        assert_eq!(
+            router.clone().oneshot(st_req).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        // 5. Clearing PIN immediately invalidates PIN session cookie
+        db.set_pin(None, None, true).unwrap();
+        let mut st_req2 = HttpRequest::builder()
+            .uri("/api/v1/state")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        st_req2
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3337))));
+        assert_eq!(
+            router.oneshot(st_req2).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

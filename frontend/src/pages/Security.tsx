@@ -7,6 +7,7 @@ import { InputNumber } from 'primereact/inputnumber';
 import { InputSwitch } from 'primereact/inputswitch';
 import { InputText } from 'primereact/inputtext';
 import { Message } from 'primereact/message';
+import { Password } from 'primereact/password';
 import { Skeleton } from 'primereact/skeleton';
 import { Tag } from 'primereact/tag';
 import type { Toast } from 'primereact/toast';
@@ -24,7 +25,11 @@ interface OutletCtx {
 
 export default function Security() {
   const { toastRef } = useOutletContext<OutletCtx>();
-  const { desktop, setDesktop } = useAuthStore();
+  const { desktop, hasPin, desktopLockEnabled, setDesktop, setPinState } = useAuthStore();
+
+  const [pinInput, setPinInput] = useState('');
+  const [pinLockToggle, setPinLockToggle] = useState(desktopLockEnabled);
+  const [pinSaving, setPinSaving] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<ServerSettings | null>(null);
@@ -129,6 +134,40 @@ export default function Security() {
     setShowCreateDlg(false);
     notify('success', 'Secret dibuat!', 'Salin sekarang — tidak ditampilkan lagi.');
     await loadAll();
+  };
+
+  const handleSavePin = async (e: FormEvent) => {
+    e.preventDefault();
+    const clean = pinInput.trim();
+    if (!hasPin && clean.length < 4) {
+      notify('error', 'PIN minimal 4 karakter');
+      return;
+    }
+    setPinSaving(true);
+    const res = await securityApi.updatePin({
+      pin: clean || undefined,
+      desktop_lock_enabled: pinLockToggle,
+    });
+    setPinSaving(false);
+    if (!res.ok) {
+      notify('error', 'Gagal simpan PIN', res.error);
+      return;
+    }
+    setPinInput('');
+    setPinState(res.data.has_pin, res.data.desktop_lock_enabled);
+    notify('success', 'Master PIN diperbarui');
+  };
+
+  const handleClearPin = async () => {
+    setPinSaving(true);
+    const res = await securityApi.updatePin({ clear: true });
+    setPinSaving(false);
+    if (res.ok) {
+      setPinInput('');
+      setPinLockToggle(false);
+      setPinState(false, false);
+      notify('info', 'Master PIN dihapus');
+    }
   };
 
   const handleRevoke = async (sec: ApiSecret) => {
@@ -267,9 +306,64 @@ export default function Security() {
               text={`Folder data portable: ${dataDir || './data'} (store.json + exahome.db)`}
               className="w-full justify-start"
             />
+            <a
+              href={`${localUrl || ''}/docs`}
+              target="_blank"
+              rel="noreferrer"
+              className="exa-card-soft px-3 py-2 flex items-center justify-between text-xs font-bold text-cyan-600 dark:text-cyan-400 hover:border-cyan-500/60 no-underline"
+            >
+              <span className="flex items-center gap-2">
+                <i className="pi pi-book" />
+                Buka Interactive API Docs (/docs)
+              </span>
+              <i className="pi pi-external-link" />
+            </a>
           </div>
         </div>
       </div>
+
+      {/* Master PIN & Desktop App Lock */}
+      <form onSubmit={handleSavePin} className="exa-card p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-bold text-base">Master PIN &amp; Kunci Aplikasi Desktop</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Opsional: pakai PIN untuk unlock dari HP/browser atau mengunci window ExaHome di PC (server tetap berjalan di background).
+            </p>
+          </div>
+          <Tag value={hasPin ? 'PIN Aktif' : 'PIN Nonaktif'} severity={hasPin ? 'success' : 'secondary'} />
+        </div>
+
+        <div className="grid md:grid-cols-2 gap-4 items-center">
+          <div className="flex flex-col gap-1">
+            <label className="text-xs font-bold">{hasPin ? 'Ganti PIN Baru (kosongkan jika tidak ubah)' : 'Atur PIN Baru (4–32 karakter)'}</label>
+            <Password
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              feedback={false}
+              toggleMask
+              placeholder="Contoh: 258090"
+              className="w-full"
+              inputClassName="w-full exa-mono"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 exa-card-soft px-3.5 py-2.5">
+            <div>
+              <p className="text-sm font-semibold">Kunci Window Desktop</p>
+              <p className="text-xs text-slate-500">Minta PIN tiap kali aplikasi Tauri dibuka.</p>
+            </div>
+            <InputSwitch checked={pinLockToggle} onChange={(e) => setPinLockToggle(Boolean(e.value))} />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2">
+          {hasPin && (
+            <Button type="button" label="Hapus PIN" severity="danger" text loading={pinSaving} onClick={handleClearPin} />
+          )}
+          <Button type="submit" label="Simpan Pengaturan PIN" icon="pi pi-shield" loading={pinSaving} />
+        </div>
+      </form>
 
       {/* Secrets table */}
       <div className="exa-card p-5 flex flex-col gap-3">

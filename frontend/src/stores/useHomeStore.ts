@@ -14,9 +14,11 @@ interface HomeStoreState {
   bindHost: string;
   selectedRemoteId: string | null;
   editMode: boolean;
+  autoScanned: boolean;
   fetchState: (preserveSelection?: boolean) => Promise<void>;
   setSelectedRemoteId: (id: string | null) => void;
   setEditMode: (editing: boolean) => void;
+  markAutoScanned: () => void;
   patchRemoteState: (remId: string, st: RemoteState) => void;
   scanLan: () => Promise<{ found: number; apps: number; error?: string }>;
 }
@@ -32,6 +34,7 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
   bindHost: '0.0.0.0',
   selectedRemoteId: null,
   editMode: false,
+  autoScanned: false,
 
   fetchState: async (preserveSelection = true) => {
     const res = await homeApi.getState();
@@ -59,6 +62,7 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
 
   setSelectedRemoteId: (selectedRemoteId) => set({ selectedRemoteId }),
   setEditMode: (editMode) => set({ editMode }),
+  markAutoScanned: () => set({ autoScanned: true }),
 
   patchRemoteState: (remId, st) =>
     set((state) => ({

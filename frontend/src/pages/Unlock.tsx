@@ -45,7 +45,7 @@ export default function Unlock() {
               Exa<span className="text-cyan-500 dark:text-cyan-400">Home</span>
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Masukkan Access Secret untuk mengakses command center ini.
+              Masukkan <strong>Access Secret</strong> (<code>exh_...</code>) atau <strong>Master PIN</strong> untuk mengakses ExaHome.
             </p>
           </div>
         </div>
@@ -53,7 +53,7 @@ export default function Unlock() {
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="unlockSecret" className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Access Secret
+              Secret atau Master PIN
             </label>
             <Password
               inputId="unlockSecret"
@@ -61,7 +61,7 @@ export default function Unlock() {
               onChange={(e) => setSecret(e.target.value)}
               feedback={false}
               toggleMask
-              placeholder="exh_..."
+              placeholder="exh_... atau PIN"
               className="w-full"
               inputClassName="w-full exa-mono"
               autoFocus

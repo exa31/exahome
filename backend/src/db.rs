@@ -179,6 +179,33 @@ impl Db {
         // Ensure cookie signing key exists
         let _ = db.cookie_signing_key();
 
+        // Check existing secret rows before seeding to preserve setup_completed for existing DBs
+        let existing_total: i64 = {
+            let c = db.conn.lock().expect("db lock");
+            c.query_row("SELECT COUNT(*) FROM api_secrets", [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+
+        // Ensure setup_completed meta key is initialized
+        {
+            let c = db.conn.lock().expect("db lock");
+            let has_flag: Option<String> = c
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'setup_completed'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            if has_flag.is_none() {
+                let flag = if existing_total > 0 { "1" } else { "0" };
+                let _ = c.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('setup_completed', ?1)",
+                    params![flag],
+                );
+            }
+        }
+
         // Seed an initial admin secret on first boot so tunnel is locked by default
         let active_count = db
             .list_secrets()
@@ -193,6 +220,85 @@ impl Db {
         };
 
         Ok((db, initial_secret))
+    }
+
+    fn get_meta(&self, key: &str) -> Option<String> {
+        let c = self.conn.lock().expect("db lock");
+        c.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+            r.get(0)
+        })
+        .optional()
+        .unwrap_or(None)
+    }
+
+    fn set_meta(&self, key: &str, value: &str) {
+        let c = self.conn.lock().expect("db lock");
+        let _ = c.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        );
+    }
+
+    pub fn needs_setup(&self) -> bool {
+        self.get_meta("setup_completed").as_deref() != Some("1")
+    }
+
+    pub fn mark_setup_completed(&self) {
+        self.set_meta("setup_completed", "1");
+    }
+
+    pub fn has_pin(&self) -> bool {
+        self.get_meta("pin_hash")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn desktop_lock_enabled(&self) -> bool {
+        self.has_pin() && self.get_meta("desktop_lock_enabled").as_deref() == Some("1")
+    }
+
+    pub fn set_pin(
+        &self,
+        pin: Option<&str>,
+        desktop_lock: Option<bool>,
+        clear: bool,
+    ) -> Result<(), String> {
+        if clear {
+            self.set_meta("pin_hash", "");
+            self.set_meta("desktop_lock_enabled", "0");
+            return Ok(());
+        }
+        if let Some(raw) = pin {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.len() < 4 || trimmed.len() > 32 {
+                    return Err("PIN harus terdiri dari 4 sampai 32 karakter.".to_string());
+                }
+                let mut salt_bytes = [0u8; 16];
+                rand::thread_rng().fill_bytes(&mut salt_bytes);
+                let salt_hex = hex::encode(salt_bytes);
+                let hash = hash_secret(&format!("{salt_hex}:{trimmed}"));
+                self.set_meta("pin_hash", &format!("{salt_hex}:{hash}"));
+            }
+        }
+        if let Some(lock) = desktop_lock {
+            self.set_meta("desktop_lock_enabled", if lock { "1" } else { "0" });
+        }
+        Ok(())
+    }
+
+    pub fn verify_pin(&self, raw_pin: &str) -> bool {
+        let Some(stored) = self.get_meta("pin_hash") else {
+            return false;
+        };
+        if stored.is_empty() {
+            return false;
+        }
+        let Some((salt_hex, expected_hex)) = stored.split_once(':') else {
+            return false;
+        };
+        let actual_hex = hash_secret(&format!("{salt_hex}:{}", raw_pin.trim()));
+        crate::auth::constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes())
     }
 
     pub fn cookie_signing_key(&self) -> String {

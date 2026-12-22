@@ -23,7 +23,7 @@ export default function DashboardLayout() {
   const toastRef = useRef<Toast>(null);
   const navigate = useNavigate();
   const { isDark, toggle } = useThemeStore();
-  const { desktop, secretName, requireSecret, logout } = useAuthStore();
+  const { desktop, hasPin, secretName, requireSecret, logout, lockDesktop } = useAuthStore();
   const { port, scanning, scanLan, fetchState } = useHomeStore();
 
   useEffect(() => {
@@ -66,7 +66,7 @@ export default function DashboardLayout() {
                   <span className="text-cyan-500 dark:text-cyan-400">Home</span>
                 </div>
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
-                  Command Center v2
+                  Command Center v2.1
                 </p>
               </div>
             </div>
@@ -130,6 +130,16 @@ export default function DashboardLayout() {
               onClick={toggle}
               className="flex-1"
             />
+            {desktop && hasPin && (
+              <Button
+                icon="pi pi-lock"
+                severity="secondary"
+                size="small"
+                text
+                tooltip="Kunci Layar Desktop"
+                onClick={lockDesktop}
+              />
+            )}
             {!desktop && requireSecret && (
               <Button
                 icon="pi pi-lock"

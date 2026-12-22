@@ -9,7 +9,7 @@ use exahome_core::{AppState, Db, ServerHandle, Store};
 #[derive(Parser)]
 #[command(
     name = "exahome-server",
-    version = "2.0.0",
+    version = "2.1.0",
     about = "ExaHome — Local Smart-Home Command Center (Headless Server & CLI)"
 )]
 struct Cli {

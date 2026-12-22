@@ -118,6 +118,9 @@ export interface AuthStatus {
   secret_name: string;
   scope: string;
   require_secret: boolean;
+  needs_setup: boolean;
+  has_pin: boolean;
+  desktop_lock_enabled: boolean;
 }
 
 export interface DesktopBootstrap {

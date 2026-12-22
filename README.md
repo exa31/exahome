@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/exa31/exahome/releases"><img src="https://img.shields.io/badge/version-v2.0.0-06b6d4?style=flat-square" alt="Version v2.0.0" /></a>
+  <a href="https://github.com/exa31/exahome/releases"><img src="https://img.shields.io/badge/version-v2.1.0-06b6d4?style=flat-square" alt="Version v2.1.0" /></a>
   <img src="https://img.shields.io/badge/rust-axum%20%2B%20tauri%20v2-10b981?style=flat-square" alt="Rust Axum + Tauri v2" />
   <img src="https://img.shields.io/badge/frontend-react%2019%20%2B%20primereact-22d3ee?style=flat-square" alt="React 19 + PrimeReact" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT License" /></a>
