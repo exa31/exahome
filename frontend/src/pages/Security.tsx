@@ -220,18 +220,18 @@ export default function Security() {
 
       {/* Server & Tunnel Settings */}
       <div className="grid lg:grid-cols-2 gap-4">
-        <div className="exa-card p-5 flex flex-col gap-4">
+        <div className="exa-card p-5 flex flex-col gap-4 min-w-0">
           <h2 className="font-bold text-base">HTTP Server &amp; Port Binding</h2>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1">
+          <div className="grid grid-cols-2 gap-3 min-w-0">
+            <div className="flex flex-col gap-1 min-w-0">
               <label className="text-xs font-bold">Bind Host</label>
               <InputText
                 value={settings.bind_host}
                 onChange={(e) => setSettings({ ...settings, bind_host: e.target.value })}
-                className="exa-mono text-sm"
+                className="exa-mono text-sm min-w-0"
               />
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1 min-w-0">
               <label className="text-xs font-bold">Port</label>
               <InputNumber
                 value={settings.port}
@@ -239,6 +239,8 @@ export default function Security() {
                 useGrouping={false}
                 min={1024}
                 max={65535}
+                className="w-full"
+                inputClassName="w-full exa-mono text-sm"
               />
             </div>
           </div>
@@ -274,29 +276,29 @@ export default function Security() {
         </div>
 
         {/* Tunnel guide */}
-        <div className="exa-card p-5 flex flex-col gap-4">
+        <div className="exa-card p-5 flex flex-col gap-4 min-w-0">
           <h2 className="font-bold text-base">Panduan Tunnel &amp; Folder Data</h2>
-          <div className="flex flex-col gap-2 text-xs">
-            <div className="exa-card-soft p-3 flex items-center justify-between gap-2">
-              <div>
+          <div className="flex flex-col gap-2 text-xs min-w-0">
+            <div className="exa-card-soft p-3 flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
                 <p className="text-slate-500 font-semibold">URL LAN / HP</p>
-                <p className="exa-mono font-bold text-sm">{lanUrl}</p>
+                <p className="exa-mono font-bold text-sm break-all">{lanUrl}</p>
               </div>
-              <Button icon="pi pi-copy" size="small" text onClick={() => copyText(lanUrl, 'URL LAN')} />
+              <Button icon="pi pi-copy" size="small" text onClick={() => copyText(lanUrl, 'URL LAN')} className="shrink-0" />
             </div>
 
-            <div className="exa-card-soft p-3 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between">
+            <div className="exa-card-soft p-3 flex flex-col gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2">
                 <p className="text-slate-500 font-semibold">Perintah Cloudflare Tunnel</p>
-                <Button icon="pi pi-copy" size="small" text onClick={() => copyText(tunnelCmd, 'Perintah Tunnel')} />
+                <Button icon="pi pi-copy" size="small" text onClick={() => copyText(tunnelCmd, 'Perintah Tunnel')} className="shrink-0" />
               </div>
               <code className="exa-mono text-[11px] break-all">{tunnelCmd}</code>
             </div>
 
-            <div className="exa-card-soft p-3 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between">
+            <div className="exa-card-soft p-3 flex flex-col gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2">
                 <p className="text-slate-500 font-semibold">Contoh Hit API (Bearer)</p>
-                <Button icon="pi pi-copy" size="small" text onClick={() => copyText(curlCmd, 'Contoh curl')} />
+                <Button icon="pi pi-copy" size="small" text onClick={() => copyText(curlCmd, 'Contoh curl')} className="shrink-0" />
               </div>
               <code className="exa-mono text-[11px] break-all">{curlCmd}</code>
             </div>
@@ -366,7 +368,7 @@ export default function Security() {
       </form>
 
       {/* Secrets table */}
-      <div className="exa-card p-5 flex flex-col gap-3">
+      <div className="exa-card p-5 flex flex-col gap-3 min-w-0 overflow-hidden">
         <h2 className="font-bold text-base">Access Secrets / API Keys</h2>
         <DataTable value={secrets} emptyMessage="Belum ada secret." responsiveLayout="scroll">
           <Column field="name" header="Nama" />

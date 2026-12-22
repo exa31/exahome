@@ -50,11 +50,11 @@ export default function DashboardLayout() {
   };
 
   return (
-    <div className="min-h-dvh flex flex-col lg:flex-row">
+    <div className="min-h-dvh lg:h-dvh lg:overflow-hidden flex flex-col lg:flex-row">
       <Toast ref={toastRef} position="bottom-right" />
 
       {/* Sidebar */}
-      <aside className="exa-card lg:w-64 lg:min-h-dvh lg:rounded-none lg:border-y-0 lg:border-l-0 border-x-0 border-t-0 flex flex-col justify-between p-4 gap-4 shrink-0">
+      <aside className="exa-card lg:w-64 lg:h-dvh lg:sticky lg:top-0 lg:overflow-y-auto lg:rounded-none lg:border-y-0 lg:border-l-0 border-x-0 border-t-0 flex flex-col justify-between p-4 gap-4 shrink-0">
         <div className="flex flex-col gap-6">
           {/* Brand */}
           <div className="flex items-center justify-between gap-3">
@@ -66,7 +66,7 @@ export default function DashboardLayout() {
                   <span className="text-cyan-500 dark:text-cyan-400">Home</span>
                 </div>
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
-                  Command Center v2.2
+                  Smart Home Server
                 </p>
               </div>
             </div>
@@ -155,7 +155,7 @@ export default function DashboardLayout() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col lg:h-dvh lg:overflow-y-auto overflow-x-hidden">
         <header className="lg:hidden flex items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800">
           <span className="exa-mono text-xs text-emerald-500 font-semibold flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-500" />
@@ -164,6 +164,9 @@ export default function DashboardLayout() {
           <div className="flex items-center gap-1.5">
             <Button icon="pi pi-wifi" size="small" text loading={scanning} onClick={handleScan} />
             <Button icon={isDark ? 'pi pi-sun' : 'pi pi-moon'} size="small" text onClick={toggle} />
+            {desktop && hasPin && (
+              <Button icon="pi pi-lock" size="small" text onClick={lockDesktop} />
+            )}
             {!desktop && requireSecret && (
               <Button icon="pi pi-lock" size="small" text onClick={handleLogout} />
             )}

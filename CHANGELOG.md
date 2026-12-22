@@ -5,6 +5,13 @@ All notable changes to **ExaHome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.4] - 2026-12-22
+
+### Fixed
+- **Pinned Desktop Sidebar**: Locked the shell and sidebar height to the viewport (`lg:h-dvh lg:overflow-hidden` with independently scrolling main content) so the bottom server status, **Scan LAN**, **Light/Dark**, and **Lock** controls never disappear off-screen on tall pages like **Tunnel & Security**.
+- **Security Grid & `InputNumber` Overflow**: Added `min-w-0`, full-width `.p-inputnumber` sizing, `overflow-wrap: anywhere` on `.p-message` (for long OS data paths), and horizontal wrapper scrolling on `.p-datatable`.
+- **Mobile Header Lock Button**: Exposed the Desktop Lock button inside the compact header on narrow windows.
+
 ## [2.2.3] - 2026-12-22
 
 ### Fixed
