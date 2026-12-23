@@ -487,6 +487,8 @@ export default function Remotes() {
       patchRemoteState(activeRemote.id, res.data.state);
       setShowSyncDlg(false);
       notify('success', 'Status real disinkronkan', 'Langsung tersinkron ke semua perangkat.');
+    } else {
+      notify('error', 'Gagal sinkron status', res.error);
     }
   };
 
@@ -499,6 +501,8 @@ export default function Remotes() {
       patchRemoteState(activeRemote.id, res.data.state);
       setShowSyncDlg(false);
       notify('info', 'Semua status dikembalikan ke Default');
+    } else {
+      notify('error', 'Gagal reset status', res.error);
     }
   };
 
@@ -511,6 +515,8 @@ export default function Remotes() {
       patchRemoteState(activeRemote.id, res.data.state);
       setShowSyncDlg(false);
       notify('info', 'Status direset kosong');
+    } else {
+      notify('error', 'Gagal kosongkan status', res.error);
     }
   };
 
@@ -1155,21 +1161,10 @@ export default function Remotes() {
                               disabled={isBlocked}
                               title={isBlocked ? guard.reason : undefined}
                               onClick={() => handlePress(b)}
-                              className={`relative rounded-2xl border p-3.5 ${focusMode ? 'min-h-[96px]' : 'min-h-[92px]'} flex flex-col items-center justify-center gap-1 transition-all ${COLOR_STYLES[b.color || 'default']} ${
+                              className={`relative rounded-2xl border p-3.5 ${badge ? 'pt-6' : ''} ${focusMode ? 'min-h-[96px]' : 'min-h-[92px]'} flex flex-col items-center justify-center gap-1 transition-all ${COLOR_STYLES[b.color || 'default']} ${
                                 !isReady ? 'border-dashed opacity-75' : ''
                               } ${isBlocked ? 'opacity-45 grayscale-[30%] cursor-not-allowed' : 'cursor-pointer active:scale-95'} ${!isBlocked && isLast ? 'ring-2 ring-cyan-400' : ''} ${firingBtnId === b.id ? 'scale-95 ring-2 ring-emerald-400' : ''} ${!isBlocked && badge?.active ? 'shadow-[0_0_0_1px_rgba(16,185,129,0.55)]' : ''}`}
                             >
-                              {isBlocked ? (
-                                <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold bg-slate-900/75 text-amber-300 border border-amber-400/35">
-                                  {guard.badgeText}
-                                </span>
-                              ) : (
-                                editMode && !b.require_state_always && b.require_state_key && (
-                                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300">
-                                    if {b.require_state_key}={b.require_state_value || 'ON'}
-                                  </span>
-                                )
-                              )}
                               {badge && (
                                 <span
                                   className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase ${
@@ -1183,21 +1178,31 @@ export default function Remotes() {
                               )}
                               {b.icon && <span className="text-xl leading-none">{b.icon}</span>}
                               <span className="text-sm font-bold leading-tight text-center">{b.label}</span>
-                              <span className="exa-mono text-[10px] opacity-70">
-                                {b.kind === 'rf'
-                                  ? b.code
-                                    ? `RF${b.rf_freq !== '0' ? ` ${b.rf_freq}` : ''}`
-                                    : 'RF belum'
-                                  : b.kind === 'ir'
-                                  ? b.code
-                                    ? b.repeat > 1
-                                      ? `IR ×${b.repeat}`
-                                      : 'IR siap'
-                                    : 'IR belum'
-                                  : b.kind === 'dp'
-                                  ? `DP ${b.dp_id}`
-                                  : `Macro (${b.steps.length})`}
-                              </span>
+                              {isBlocked ? (
+                                <span className="exa-mono text-[9px] font-bold text-amber-600 dark:text-amber-300 text-center leading-tight">
+                                  {guard.badgeText}
+                                </span>
+                              ) : editMode && !b.require_state_always && b.require_state_key ? (
+                                <span className="exa-mono text-[9px] font-bold text-amber-600 dark:text-amber-300 text-center leading-tight">
+                                  if {b.require_state_key}={b.require_state_value || 'ON'}
+                                </span>
+                              ) : (!focusMode || !isReady) ? (
+                                <span className="exa-mono text-[10px] opacity-70">
+                                  {b.kind === 'rf'
+                                    ? b.code
+                                      ? `RF${b.rf_freq !== '0' ? ` ${b.rf_freq}` : ''}`
+                                      : 'RF belum'
+                                    : b.kind === 'ir'
+                                    ? b.code
+                                      ? b.repeat > 1
+                                        ? `IR ×${b.repeat}`
+                                        : 'IR siap'
+                                      : 'IR belum'
+                                    : b.kind === 'dp'
+                                    ? `DP ${b.dp_id}`
+                                    : `Macro (${b.steps.length})`}
+                                </span>
+                              ) : null}
                             </button>
 
                             {editMode && (

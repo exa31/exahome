@@ -1,4 +1,4 @@
-const CACHE_NAME = 'exahome-shell-v2.5.1';
+const CACHE_NAME = 'exahome-shell-v2.5.2';
 const CORE_ASSETS = [
   '/',
   '/manifest.webmanifest',
