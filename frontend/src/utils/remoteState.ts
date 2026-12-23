@@ -369,7 +369,7 @@ export function getTrackedIndicators(rem: Remote): TrackedIndicator[] {
       const val =
         b.state_key === 'power'
           ? rem.state?.power || vals.power || b.state_default || 'OFF'
-          : b.state_key === 'temp' && rem.ac_protocol === 'midea' && rem.state?.ac?.temp
+          : b.state_key === 'temp' && hasAcProtocol(rem) && rem.state?.ac?.temp
             ? String(rem.state.ac.temp)
             : vals[b.state_key] ?? b.state_default ?? '';
       map.set(b.state_key, {
@@ -407,15 +407,116 @@ export function getTrackedIndicators(rem: Remote): TrackedIndicator[] {
       existing.resetOnPowerOff = true;
     }
   }
-  return Array.from(map.values()).filter((ind) => ind.key !== 'power' && !(rem.ac_protocol === 'midea' && ['temp', 'mode', 'fan'].includes(ind.key)));
+  return Array.from(map.values()).filter((ind) => ind.key !== 'power' && !(hasAcProtocol(rem) && ['temp', 'mode', 'fan'].includes(ind.key)));
+}
+
+export function hasAcProtocol(rem: Remote): boolean {
+  return Boolean(rem.ac_protocol && rem.ac_protocol.trim() !== '');
+}
+
+export function getButtonSlotKey(b: RemoteButton): string {
+  return isPowerButton(b) ? 'power' : (b.state_key || '').trim().toLowerCase();
+}
+
+export function getRecordedSlotsForButton(rem: Remote, b: RemoteButton): string[] {
+  const key = getButtonSlotKey(b);
+  if (!key || !rem.state_codes) {
+    return [];
+  }
+  const entry = Object.entries(rem.state_codes).find(([k]) => k.toLowerCase() === key);
+  if (!entry) {
+    return [];
+  }
+  return Object.entries(entry[1])
+    .filter(([, code]) => Boolean(code && code.trim()))
+    .map(([vk]) => vk);
+}
+
+export function getRecordedNumericSlots(rem: Remote, stateKey: string): number[] {
+  if (!stateKey || !rem.state_codes) {
+    return [];
+  }
+  const entry = Object.entries(rem.state_codes).find(([k]) => k.toLowerCase() === stateKey.toLowerCase());
+  if (!entry) {
+    return [];
+  }
+  const nums = Object.entries(entry[1])
+    .filter(([, code]) => Boolean(code && code.trim()))
+    .map(([vk]) => Number.parseInt(vk.trim(), 10))
+    .filter((n) => Number.isFinite(n));
+  return Array.from(new Set(nums)).sort((a, b) => a - b);
+}
+
+export function getPerStateCandidates(rem: Remote, b: RemoteButton): string[] {
+  const recorded = getRecordedSlotsForButton(rem, b);
+  const stype = b.state_type || 'none';
+  const out: string[] = [];
+  const pushUnique = (v: string) => {
+    const t = v.trim();
+    if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase())) {
+      out.push(t);
+    }
+  };
+
+  if (stype === 'toggle' || isPowerButton(b)) {
+    pushUnique('ON');
+    pushUnique('OFF');
+  } else if (stype === 'value') {
+    pushUnique(b.state_value || b.label);
+  } else if (stype === 'cycle') {
+    for (const opt of b.state_options || []) {
+      pushUnique(opt);
+    }
+  } else if (stype === 'step') {
+    const min = b.state_min ?? 16;
+    const max = b.state_max && b.state_max > min ? b.state_max : min + 14;
+    const step = Math.max(1, Math.abs(b.state_step || 1));
+    let count = 0;
+    for (let v = min; v <= max && count < 30; v += step) {
+      pushUnique(String(v));
+      count += 1;
+    }
+  }
+
+  for (const r of recorded) {
+    pushUnique(r);
+  }
+  return out;
+}
+
+export function isProtocolCapableButton(rem: Remote, b: RemoteButton): boolean {
+  if (!hasAcProtocol(rem) || b.kind !== 'ir') {
+    return false;
+  }
+  const key = (b.state_key || '').trim().toLowerCase();
+  return isPowerButton(b) || key === 'temp' || key === 'mode' || key === 'fan';
+}
+
+export function getEffectiveSignalMode(rem: Remote, b: RemoteButton): 'pure' | 'per_state' | 'protocol' {
+  if (b.kind !== 'ir' && b.kind !== 'rf') {
+    return 'pure';
+  }
+  const explicit = (b.signal_mode || '').trim().toLowerCase();
+  if (explicit === 'pure') {
+    return 'pure';
+  }
+  if (explicit === 'per_state') {
+    return 'per_state';
+  }
+  if (explicit === 'protocol') {
+    return isProtocolCapableButton(rem, b) ? 'protocol' : 'pure';
+  }
+  if (getRecordedSlotsForButton(rem, b).length > 0) {
+    return 'per_state';
+  }
+  if (isProtocolCapableButton(rem, b)) {
+    return 'protocol';
+  }
+  return 'pure';
 }
 
 export function isMideaDynamicButton(rem: Remote, b: RemoteButton): boolean {
-  if (rem.ac_protocol !== 'midea' || b.kind !== 'ir') {
-    return false;
-  }
-  const key = (b.state_key || '').toLowerCase();
-  return isPowerButton(b) || key === 'temp' || key === 'mode' || key === 'fan';
+  return getEffectiveSignalMode(rem, b) === 'protocol';
 }
 
 export function getButtonBadgeValue(rem: Remote, b: RemoteButton): { text: string; active: boolean } | null {
@@ -428,7 +529,7 @@ export function getButtonBadgeValue(rem: Remote, b: RemoteButton): { text: strin
     b.state_key === 'power'
       ? rem.state?.power || vals.power || b.state_default || 'OFF'
       : vals[b.state_key] ?? '';
-  if (!raw && rem.ac_protocol === 'midea' && rem.state?.ac) {
+  if (!raw && hasAcProtocol(rem) && rem.state?.ac) {
     if (b.state_key === 'temp') {
       raw = String(rem.state.ac.temp);
     } else if (b.state_key === 'mode') {
@@ -497,7 +598,7 @@ export function resolveRemoteStateValue(rem: Remote, key: string): string {
   if (entry) {
     return entry[1].trim();
   }
-  if (norm === 'temp' && rem.ac_protocol === 'midea' && rem.state?.ac?.temp) {
+  if (norm === 'temp' && hasAcProtocol(rem) && rem.state?.ac?.temp) {
     return String(rem.state.ac.temp);
   }
   const owner = rem.buttons.find((b) => (b.state_key || '').toLowerCase() === norm && b.state_default);
@@ -568,24 +669,57 @@ export interface ButtonDisabledInfo {
 
 export function getButtonDisabledReason(rem: Remote, b: RemoteButton): ButtonDisabledInfo {
   const reqKey = (b.require_state_key || '').trim();
-  if (b.require_state_always || !reqKey) {
-    return { disabled: false, reason: '', badgeText: '', keyLabel: '', expected: '', current: '' };
+  if (!b.require_state_always && reqKey) {
+    const expected = (b.require_state_value || 'ON').trim();
+    const current = resolveRemoteStateValue(rem, reqKey);
+    const keyLabel = resolveRemoteStateLabel(rem, reqKey);
+    const matched = current.toLowerCase() === expected.toLowerCase();
+    if (!matched) {
+      return {
+        disabled: true,
+        keyLabel,
+        expected,
+        current,
+        badgeText: `🔒 ${keyLabel} ${expected}`,
+        reason: `Butuh ${keyLabel} = ${expected} (saat ini: ${current})`,
+      };
+    }
   }
-  const expected = (b.require_state_value || 'ON').trim();
-  const current = resolveRemoteStateValue(rem, reqKey);
-  const keyLabel = resolveRemoteStateLabel(rem, reqKey);
-  const matched = current.toLowerCase() === expected.toLowerCase();
-  if (matched) {
-    return { disabled: false, reason: '', badgeText: '', keyLabel, expected, current };
+
+  if (getEffectiveSignalMode(rem, b) === 'per_state' && b.state_type === 'step' && b.state_key) {
+    const slots = getRecordedNumericSlots(rem, b.state_key);
+    if (slots.length > 0) {
+      const minSlot = slots[0];
+      const maxSlot = slots[slots.length - 1];
+      const rawCur = Number.parseInt(resolveRemoteStateValue(rem, b.state_key), 10);
+      const cur = Number.isFinite(rawCur) ? rawCur : minSlot;
+      const step = b.state_step || 1;
+      const unit = b.state_unit || '';
+      const keyLabel = resolveRemoteStateLabel(rem, b.state_key);
+      if (step > 0 && cur >= maxSlot) {
+        return {
+          disabled: true,
+          keyLabel,
+          expected: `<= ${maxSlot}${unit}`,
+          current: `${cur}${unit}`,
+          badgeText: `Mentok ${maxSlot}${unit}`,
+          reason: `Sudah di batas maksimum slot terekam (${minSlot}–${maxSlot}${unit})`,
+        };
+      }
+      if (step < 0 && cur <= minSlot) {
+        return {
+          disabled: true,
+          keyLabel,
+          expected: `>= ${minSlot}${unit}`,
+          current: `${cur}${unit}`,
+          badgeText: `Mentok ${minSlot}${unit}`,
+          reason: `Sudah di batas minimum slot terekam (${minSlot}–${maxSlot}${unit})`,
+        };
+      }
+    }
   }
-  return {
-    disabled: true,
-    keyLabel,
-    expected,
-    current,
-    badgeText: `🔒 ${keyLabel} ${expected}`,
-    reason: `Butuh ${keyLabel} = ${expected} (saat ini: ${current})`,
-  };
+
+  return { disabled: false, reason: '', badgeText: '', keyLabel: '', expected: '', current: '' };
 }
 
 export function reorderArray<T>(list: T[], fromIdx: number, toIdx: number): T[] {

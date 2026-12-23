@@ -1,7 +1,15 @@
 import { create } from 'zustand';
 
 import { homeApi, subscribeSse } from '@/api';
-import type { Device, HomeStatePayload, Remote, RemoteState, StateEventPayload, TemplateSummary } from '@/types';
+import type {
+  AcProtocolMeta,
+  Device,
+  HomeStatePayload,
+  Remote,
+  RemoteState,
+  StateEventPayload,
+  TemplateSummary,
+} from '@/types';
 
 function detectInitialFocusMode(): boolean {
   if (typeof window === 'undefined') {
@@ -30,6 +38,7 @@ interface HomeStoreState {
   devices: Device[];
   remotes: Remote[];
   templates: TemplateSummary[];
+  acProtocols: AcProtocolMeta[];
   lanUrl: string;
   port: number;
   bindHost: string;
@@ -56,6 +65,11 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
   devices: [],
   remotes: [],
   templates: [],
+  acProtocols: [
+    { id: 'midea', name: 'Midea / Comfee / Polytron OEM', temp_min: 17, temp_max: 30 },
+    { id: 'lg', name: 'LG AC (28-bit)', temp_min: 18, temp_max: 30 },
+    { id: 'gree', name: 'Gree / Changhong / Coocaa OEM', temp_min: 16, temp_max: 30 },
+  ],
   lanUrl: '',
   port: 5050,
   bindHost: '0.0.0.0',
@@ -65,7 +79,7 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
   autoScanned: false,
 
   applyStatePayload: (payload, preserveSelection = true) => {
-    const { remotes, devices, templates, lan_url, port, bind_host } = payload;
+    const { remotes, devices, templates, ac_protocols, lan_url, port, bind_host } = payload;
     const prevId = get().selectedRemoteId;
     const list = remotes || [];
     const nextId =
@@ -77,6 +91,7 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
       devices: devices || [],
       remotes: list,
       templates: templates || [],
+      acProtocols: ac_protocols?.length ? ac_protocols : get().acProtocols,
       lanUrl: lan_url || '',
       port: port || 5050,
       bindHost: bind_host || '0.0.0.0',

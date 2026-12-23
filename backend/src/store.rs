@@ -125,6 +125,8 @@ pub struct Button {
     #[serde(default = "default_kind")]
     pub kind: String,
     #[serde(default)]
+    pub signal_mode: String,
+    #[serde(default)]
     pub code: String,
     #[serde(default = "default_repeat")]
     pub repeat: u32,
@@ -240,6 +242,8 @@ pub struct Remote {
     pub notes: String,
     #[serde(default)]
     pub buttons: Vec<Button>,
+    #[serde(default)]
+    pub state_codes: HashMap<String, HashMap<String, String>>,
     #[serde(default = "default_layout")]
     pub layout: Vec<String>,
     #[serde(default)]
@@ -499,6 +503,10 @@ fn normalize_button(mut b: Button) -> Button {
     if !matches!(b.kind.as_str(), "ir" | "rf" | "dp" | "macro") {
         b.kind = "ir".to_string();
     }
+    b.signal_mode = match b.signal_mode.trim().to_ascii_lowercase().as_str() {
+        sm @ ("pure" | "per_state" | "protocol") => sm.to_string(),
+        _ => String::new(),
+    };
     if !matches!(
         b.color.as_str(),
         "default" | "red" | "green" | "blue" | "amber" | "purple"
@@ -583,7 +591,7 @@ fn normalize_ac(ac: AcState) -> AcState {
         _ => "auto".to_string(),
     };
     AcState {
-        temp: ac.temp.clamp(17, 30),
+        temp: ac.temp.clamp(16, 30),
         mode,
         fan,
     }
@@ -611,8 +619,8 @@ pub fn is_power_button(b: &Button) -> bool {
         || (key.is_empty() && matches!(b.state_power.as_str(), "ON" | "OFF" | "TOGGLE"))
 }
 
-pub fn is_midea_dynamic_button(rem: &Remote, btn: &Button) -> bool {
-    rem.ac_protocol == "midea"
+pub fn is_protocol_capable_button(rem: &Remote, btn: &Button) -> bool {
+    crate::ac_protocol::is_known_protocol(&rem.ac_protocol)
         && btn.kind == "ir"
         && (is_power_button(btn)
             || matches!(
@@ -621,16 +629,215 @@ pub fn is_midea_dynamic_button(rem: &Remote, btn: &Button) -> bool {
             ))
 }
 
-pub fn resolve_midea_ac_state(rem: &Remote) -> AcState {
-    if let Some(ac) = &rem.state.ac {
-        return normalize_ac(ac.clone());
+pub fn effective_signal_mode(rem: &Remote, btn: &Button) -> &'static str {
+    if !matches!(btn.kind.as_str(), "ir" | "rf") {
+        return "pure";
     }
+    match btn.signal_mode.trim().to_ascii_lowercase().as_str() {
+        "pure" => "pure",
+        "per_state" => "per_state",
+        "protocol" => {
+            if is_protocol_capable_button(rem, btn) {
+                "protocol"
+            } else {
+                "pure"
+            }
+        }
+        _ => {
+            let key = if is_power_button(btn) {
+                "power".to_string()
+            } else {
+                btn.state_key.trim().to_ascii_lowercase()
+            };
+            if !key.is_empty()
+                && rem
+                    .state_codes
+                    .iter()
+                    .any(|(k, m)| k.eq_ignore_ascii_case(&key) && !m.is_empty())
+            {
+                "per_state"
+            } else if is_protocol_capable_button(rem, btn) {
+                "protocol"
+            } else {
+                "pure"
+            }
+        }
+    }
+}
+
+pub fn is_midea_dynamic_button(rem: &Remote, btn: &Button) -> bool {
+    effective_signal_mode(rem, btn) == "protocol"
+}
+
+pub fn recorded_numeric_slots(rem: &Remote, state_key: &str) -> Vec<i32> {
+    let mut nums: Vec<i32> = rem
+        .state_codes
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(state_key))
+        .map(|(_, m)| {
+            m.iter()
+                .filter(|(_, code)| !code.trim().is_empty())
+                .filter_map(|(val, _)| val.trim().parse::<i32>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    nums.sort_unstable();
+    nums.dedup();
+    nums
+}
+
+pub fn lookup_state_code<'a>(rem: &'a Remote, state_key: &str, value_key: &str) -> Option<&'a str> {
+    let map = rem
+        .state_codes
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(state_key))
+        .map(|(_, m)| m)?;
+    map.iter()
+        .find(|(vk, code)| vk.eq_ignore_ascii_case(value_key.trim()) && !code.trim().is_empty())
+        .map(|(_, code)| code.trim())
+}
+
+pub fn compute_next_per_state_target(rem: &Remote, btn: &Button) -> Result<String, String> {
+    let key = if is_power_button(btn) {
+        "power".to_string()
+    } else {
+        btn.state_key.trim().to_ascii_lowercase()
+    };
+    if key.is_empty() {
+        return Err(format!(
+            "Tombol '{}' mode Per-State belum punya State Key.",
+            btn.label
+        ));
+    }
+    let cur = resolve_state_value(rem, &key);
+    match btn.state_type.as_str() {
+        "toggle" => {
+            if key == "power" {
+                if btn.state_power == "ON" {
+                    Ok("ON".to_string())
+                } else if btn.state_power == "OFF" {
+                    Ok("OFF".to_string())
+                } else if cur.eq_ignore_ascii_case("ON") {
+                    Ok("OFF".to_string())
+                } else {
+                    Ok("ON".to_string())
+                }
+            } else if cur.eq_ignore_ascii_case("ON") {
+                Ok("OFF".to_string())
+            } else if cur.eq_ignore_ascii_case("Play") {
+                Ok("Pause".to_string())
+            } else if cur.eq_ignore_ascii_case("Pause") {
+                Ok("Play".to_string())
+            } else {
+                Ok("ON".to_string())
+            }
+        }
+        "value" => {
+            if btn.state_value.trim().is_empty() {
+                Ok(btn.label.clone())
+            } else {
+                Ok(btn.state_value.trim().to_string())
+            }
+        }
+        "cycle" => {
+            let mut candidates: Vec<String> = btn
+                .state_options
+                .iter()
+                .filter(|opt| lookup_state_code(rem, &key, opt).is_some())
+                .cloned()
+                .collect();
+            if candidates.is_empty() {
+                if !btn.state_options.is_empty() {
+                    candidates = btn.state_options.clone();
+                } else if let Some(map) = rem
+                    .state_codes
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                    .map(|(_, m)| m)
+                {
+                    let mut keys: Vec<String> = map
+                        .iter()
+                        .filter(|(_, c)| !c.trim().is_empty())
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    keys.sort();
+                    candidates = keys;
+                }
+            }
+            if candidates.is_empty() {
+                return Err(format!(
+                    "Tombol '{}' mode Per-State belum punya slot terekam.",
+                    btn.label
+                ));
+            }
+            if let Some(idx) = candidates.iter().position(|o| o.eq_ignore_ascii_case(&cur)) {
+                Ok(candidates[(idx + 1) % candidates.len()].clone())
+            } else {
+                Ok(candidates[0].clone())
+            }
+        }
+        "step" => {
+            let step = if btn.state_step == 0 { 1 } else { btn.state_step };
+            let cur_num = cur
+                .parse::<i32>()
+                .or_else(|_| btn.state_default.parse::<i32>())
+                .unwrap_or(btn.state_min);
+            let slots = recorded_numeric_slots(rem, &key);
+            if !slots.is_empty() {
+                if step >= 0 {
+                    if let Some(next) = slots.iter().copied().find(|&s| s > cur_num) {
+                        Ok(next.to_string())
+                    } else {
+                        Err(format!(
+                            "Sudah di batas maksimum terekam ({}{}).",
+                            slots.last().unwrap(),
+                            btn.state_unit
+                        ))
+                    }
+                } else if let Some(prev) = slots.iter().copied().rev().find(|&s| s < cur_num) {
+                    Ok(prev.to_string())
+                } else {
+                    Err(format!(
+                        "Sudah di batas minimum terekam ({}{}).",
+                        slots.first().unwrap(),
+                        btn.state_unit
+                    ))
+                }
+            } else {
+                let min_v = btn.state_min;
+                let max_v = if btn.state_max > min_v {
+                    btn.state_max
+                } else {
+                    min_v + 100
+                };
+                Ok((cur_num + step).clamp(min_v, max_v).to_string())
+            }
+        }
+        _ => {
+            if !cur.trim().is_empty() {
+                Ok(cur)
+            } else {
+                Ok(btn.label.clone())
+            }
+        }
+    }
+}
+
+pub fn resolve_ac_state(rem: &Remote) -> AcState {
+    if let Some(ac) = &rem.state.ac {
+        let (min_t, max_t) = crate::ac_protocol::protocol_temp_bounds(&rem.ac_protocol);
+        let mut out = normalize_ac(ac.clone());
+        out.temp = out.temp.clamp(min_t, max_t);
+        return out;
+    }
+    let (min_t, max_t) = crate::ac_protocol::protocol_temp_bounds(&rem.ac_protocol);
     let temp = rem
         .state
         .values
         .get("temp")
         .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(25);
+        .unwrap_or(25)
+        .clamp(min_t, max_t);
     let mode = rem
         .state
         .values
@@ -646,8 +853,13 @@ pub fn resolve_midea_ac_state(rem: &Remote) -> AcState {
     normalize_ac(AcState { temp, mode, fan })
 }
 
-pub fn compute_next_midea_for_button(rem: &Remote, btn: &Button) -> (bool, AcState) {
-    let mut ac = resolve_midea_ac_state(rem);
+pub fn resolve_midea_ac_state(rem: &Remote) -> AcState {
+    resolve_ac_state(rem)
+}
+
+pub fn compute_next_ac_for_button(rem: &Remote, btn: &Button) -> (bool, AcState) {
+    let (min_proto, max_proto) = crate::ac_protocol::protocol_temp_bounds(&rem.ac_protocol);
+    let mut ac = resolve_ac_state(rem);
     let cur_on = resolve_state_value(rem, "power").eq_ignore_ascii_case("ON");
 
     if is_power_button(btn) {
@@ -669,19 +881,19 @@ pub fn compute_next_midea_for_button(rem: &Remote, btn: &Button) -> (bool, AcSta
         "temp" => {
             if btn.state_type == "value" {
                 if let Ok(t) = btn.state_value.trim().parse::<i32>() {
-                    ac.temp = t.clamp(17, 30);
+                    ac.temp = t.clamp(min_proto, max_proto);
                 }
             } else {
                 let step = if btn.state_step == 0 { 1 } else { btn.state_step };
-                let min_t = if (17..=30).contains(&btn.state_min) {
+                let min_t = if (min_proto..=max_proto).contains(&btn.state_min) {
                     btn.state_min
                 } else {
-                    17
+                    min_proto
                 };
-                let max_t = if (min_t..=30).contains(&btn.state_max) {
+                let max_t = if (min_t..=max_proto).contains(&btn.state_max) {
                     btn.state_max
                 } else {
-                    30
+                    max_proto
                 };
                 ac.temp = (ac.temp + step).clamp(min_t, max_t);
             }
@@ -758,6 +970,10 @@ pub fn compute_next_midea_for_button(rem: &Remote, btn: &Button) -> (bool, AcSta
     }
 }
 
+pub fn compute_next_midea_for_button(rem: &Remote, btn: &Button) -> (bool, AcState) {
+    compute_next_ac_for_button(rem, btn)
+}
+
 pub fn resolve_state_value(rem: &Remote, key: &str) -> String {
     if key.eq_ignore_ascii_case("power") {
         if !rem.state.power.trim().is_empty() {
@@ -786,7 +1002,7 @@ pub fn resolve_state_value(rem: &Remote, key: &str) -> String {
     {
         return v;
     }
-    if key.eq_ignore_ascii_case("temp") && rem.ac_protocol == "midea" {
+    if key.eq_ignore_ascii_case("temp") && crate::ac_protocol::is_known_protocol(&rem.ac_protocol) {
         if let Some(ac) = &rem.state.ac {
             return ac.temp.to_string();
         }
@@ -822,37 +1038,79 @@ pub fn resolve_state_label(rem: &Remote, key: &str) -> String {
 }
 
 pub fn evaluate_button_condition(rem: &Remote, btn: &Button) -> Result<(), (String, String, String)> {
-    if btn.require_state_always || btn.require_state_key.trim().is_empty() {
-        return Ok(());
+    if !btn.require_state_always && !btn.require_state_key.trim().is_empty() {
+        let key = btn.require_state_key.trim();
+        let expected = if btn.require_state_value.trim().is_empty() {
+            "ON"
+        } else {
+            btn.require_state_value.trim()
+        };
+        let current = resolve_state_value(rem, key);
+        if !current.eq_ignore_ascii_case(expected) {
+            return Err((
+                resolve_state_label(rem, key),
+                expected.to_string(),
+                current,
+            ));
+        }
     }
-    let key = btn.require_state_key.trim();
-    let expected = if btn.require_state_value.trim().is_empty() {
-        "ON"
-    } else {
-        btn.require_state_value.trim()
-    };
-    let current = resolve_state_value(rem, key);
-    if current.eq_ignore_ascii_case(expected) {
-        Ok(())
-    } else {
-        Err((
-            resolve_state_label(rem, key),
-            expected.to_string(),
-            current,
-        ))
+    if effective_signal_mode(rem, btn) == "per_state" && btn.state_type == "step" {
+        let slots = recorded_numeric_slots(rem, &btn.state_key);
+        if !slots.is_empty() {
+            let cur = resolve_state_value(rem, &btn.state_key)
+                .parse::<i32>()
+                .unwrap_or(slots[0]);
+            let step = if btn.state_step == 0 { 1 } else { btn.state_step };
+            let min_s = *slots.first().unwrap();
+            let max_s = *slots.last().unwrap();
+            if step > 0 && cur >= max_s {
+                return Err((
+                    resolve_state_label(rem, &btn.state_key),
+                    format!("Mentok {max_s}{}", btn.state_unit),
+                    format!("{cur}{}", btn.state_unit),
+                ));
+            }
+            if step < 0 && cur <= min_s {
+                return Err((
+                    resolve_state_label(rem, &btn.state_key),
+                    format!("Mentok {min_s}{}", btn.state_unit),
+                    format!("{cur}{}", btn.state_unit),
+                ));
+            }
+        }
     }
+    Ok(())
 }
 
 fn normalize_remote(mut r: Remote) -> Remote {
     r.columns = r.columns.clamp(1, 6);
     let acp = r.ac_protocol.trim().to_ascii_lowercase();
-    r.ac_protocol = if acp == "midea" {
-        "midea".to_string()
+    r.ac_protocol = if crate::ac_protocol::is_known_protocol(&acp) {
+        acp
     } else {
         String::new()
     };
+    let mut clean_codes: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for (raw_sk, inner) in r.state_codes.drain() {
+        let sk = slugify_key(&raw_sk);
+        if sk.is_empty() {
+            continue;
+        }
+        let mut clean_inner: HashMap<String, String> = HashMap::new();
+        for (vk, code) in inner {
+            let tk = vk.trim().to_string();
+            let tc = code.trim().to_string();
+            if !tk.is_empty() && !tc.is_empty() {
+                clean_inner.insert(tk, tc);
+            }
+        }
+        if !clean_inner.is_empty() {
+            clean_codes.entry(sk).or_default().extend(clean_inner);
+        }
+    }
+    r.state_codes = clean_codes;
     r.buttons = r.buttons.into_iter().map(normalize_button).collect();
-    if r.ac_protocol == "midea" {
+    if crate::ac_protocol::is_known_protocol(&r.ac_protocol) {
         for b in &mut r.buttons {
             if b.state_key == "mode" && b.state_type == "cycle" {
                 let generic = ["auto", "normal", "eco", "turbo"];
@@ -904,6 +1162,7 @@ fn mk_btn(label: &str, icon: &str, color: &str, kind: &str, sp: &str, sm: &str) 
         icon: icon.to_string(),
         color: color.to_string(),
         kind: kind.to_string(),
+        signal_mode: String::new(),
         code: String::new(),
         repeat: 1,
         rf_freq: "0".to_string(),
@@ -1430,6 +1689,7 @@ impl Store {
                 .unwrap_or("")
                 .to_string(),
             buttons: tpl_buttons,
+            state_codes: HashMap::new(),
             layout: default_layout(),
             state: RemoteState::default(),
             created_at: now_iso(),
@@ -1461,8 +1721,8 @@ impl Store {
         }
         if let Some(v) = payload.get("ac_protocol").and_then(Value::as_str) {
             let acp = v.trim().to_ascii_lowercase();
-            rem.ac_protocol = if acp == "midea" {
-                "midea".to_string()
+            rem.ac_protocol = if crate::ac_protocol::is_known_protocol(&acp) {
+                acp
             } else {
                 String::new()
             };
@@ -1615,10 +1875,75 @@ impl Store {
         Ok(true)
     }
 
+    pub fn set_remote_state_code(
+        &self,
+        rem_id: &str,
+        state_key: &str,
+        value_key: &str,
+        code: &str,
+    ) -> Result<Option<Remote>, String> {
+        let sk = slugify_key(state_key);
+        let vk = value_key.trim().to_string();
+        let trimmed_code = code.trim().to_string();
+        if sk.is_empty() || vk.is_empty() || trimmed_code.is_empty() {
+            return Err("state_key, value_key, dan code wajib diisi.".to_string());
+        }
+        let mut guard = self.inner.write().expect("store lock");
+        let Some(rem) = guard.remotes.iter_mut().find(|r| r.id == rem_id) else {
+            return Ok(None);
+        };
+        let entry = rem.state_codes.entry(sk).or_default();
+        if let Some(old_key) = entry
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&vk))
+            .cloned()
+        {
+            if old_key != vk {
+                entry.remove(&old_key);
+            }
+        }
+        entry.insert(vk, trimmed_code);
+        let cloned = rem.clone();
+        Self::write_atomic(&self.path, &guard)?;
+        Ok(Some(cloned))
+    }
+
+    pub fn delete_remote_state_code(
+        &self,
+        rem_id: &str,
+        state_key: &str,
+        value_key: &str,
+    ) -> Result<Option<Remote>, String> {
+        let sk = slugify_key(state_key);
+        let vk = value_key.trim();
+        let mut guard = self.inner.write().expect("store lock");
+        let Some(rem) = guard.remotes.iter_mut().find(|r| r.id == rem_id) else {
+            return Ok(None);
+        };
+        if let Some(map) = rem.state_codes.get_mut(&sk) {
+            map.retain(|k, _| !k.eq_ignore_ascii_case(vk));
+            if map.is_empty() {
+                rem.state_codes.remove(&sk);
+            }
+        }
+        let cloned = rem.clone();
+        Self::write_atomic(&self.path, &guard)?;
+        Ok(Some(cloned))
+    }
+
     pub fn record_remote_press(
         &self,
         rem_id: &str,
         btn_id: &str,
+    ) -> Result<Option<RemoteState>, String> {
+        self.record_remote_press_with_value(rem_id, btn_id, None)
+    }
+
+    pub fn record_remote_press_with_value(
+        &self,
+        rem_id: &str,
+        btn_id: &str,
+        forced_value: Option<&str>,
     ) -> Result<Option<RemoteState>, String> {
         let mut guard = self.inner.write().expect("store lock");
         let Some(rem) = guard.remotes.iter_mut().find(|r| r.id == rem_id) else {
@@ -1631,23 +1956,40 @@ impl Store {
         rem.state.last_button_id = btn.id.clone();
         rem.state.last_label = btn.label.clone();
         rem.state.last_icon = btn.icon.clone();
-        let power_already_updated = matches!(btn.state_power.as_str(), "ON" | "OFF" | "TOGGLE");
-        match btn.state_power.as_str() {
-            "ON" => {
-                rem.state.power = "ON".to_string();
-                rem.state.values.insert("power".to_string(), "ON".to_string());
+        let power_already_updated = if let Some(fv) = forced_value {
+            if is_power_button(&btn) {
+                let up = fv.trim().to_ascii_uppercase();
+                if matches!(up.as_str(), "ON" | "OFF") {
+                    rem.state.power = up.clone();
+                    rem.state.values.insert("power".to_string(), up);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
             }
-            "OFF" => {
-                rem.state.power = "OFF".to_string();
-                rem.state.values.insert("power".to_string(), "OFF".to_string());
+        } else {
+            match btn.state_power.as_str() {
+                "ON" => {
+                    rem.state.power = "ON".to_string();
+                    rem.state.values.insert("power".to_string(), "ON".to_string());
+                    true
+                }
+                "OFF" => {
+                    rem.state.power = "OFF".to_string();
+                    rem.state.values.insert("power".to_string(), "OFF".to_string());
+                    true
+                }
+                "TOGGLE" => {
+                    let next = if rem.state.power == "ON" { "OFF" } else { "ON" };
+                    rem.state.power = next.to_string();
+                    rem.state.values.insert("power".to_string(), next.to_string());
+                    true
+                }
+                _ => false,
             }
-            "TOGGLE" => {
-                let next = if rem.state.power == "ON" { "OFF" } else { "ON" };
-                rem.state.power = next.to_string();
-                rem.state.values.insert("power".to_string(), next.to_string());
-            }
-            _ => {}
-        }
+        };
         if !btn.state_mode.is_empty() {
             rem.state.mode = btn.state_mode.clone();
         }
@@ -1659,74 +2001,93 @@ impl Store {
                 .get(&btn.state_key)
                 .cloned()
                 .unwrap_or_else(|| btn.state_default.clone());
-            let next_val = match btn.state_type.as_str() {
-                "toggle" => {
-                    if btn.state_key == "power" {
-                        if power_already_updated && !rem.state.power.is_empty() {
-                            rem.state.power.clone()
-                        } else if rem.state.power.eq_ignore_ascii_case("ON")
-                            || (rem.state.power.is_empty() && cur.eq_ignore_ascii_case("ON"))
-                        {
-                            "OFF".to_string()
-                        } else {
-                            "ON".to_string()
-                        }
-                    } else if cur.eq_ignore_ascii_case("ON") {
-                        "OFF".to_string()
-                    } else if cur.eq_ignore_ascii_case("Play") {
-                        "Pause".to_string()
-                    } else if cur.eq_ignore_ascii_case("Pause") {
-                        "Play".to_string()
-                    } else {
-                        "ON".to_string()
-                    }
-                }
-                "value" => {
-                    if btn.state_value.is_empty() {
-                        btn.label.clone()
-                    } else {
-                        btn.state_value.clone()
-                    }
-                }
-                "cycle" => {
-                    if btn.state_options.is_empty() {
-                        cur.clone()
-                    } else if let Some(idx) = btn
-                        .state_options
-                        .iter()
-                        .position(|o| o.eq_ignore_ascii_case(&cur))
-                    {
-                        btn.state_options[(idx + 1) % btn.state_options.len()].clone()
-                    } else {
-                        btn.state_options[0].clone()
-                    }
-                }
-                "step" => {
-                    let base: i32 = if btn.state_key == "temp" && rem.ac_protocol == "midea" {
-                        rem.state
-                            .ac
-                            .as_ref()
-                            .map(|a| a.temp)
-                            .or_else(|| cur.parse::<i32>().ok())
-                            .unwrap_or(25)
-                    } else {
-                        cur.parse::<i32>()
-                            .or_else(|_| btn.state_default.parse::<i32>())
-                            .unwrap_or(btn.state_min)
-                    };
-                    let step = if btn.state_step == 0 { 1 } else { btn.state_step };
-                    let next_num = (base + step).clamp(btn.state_min, btn.state_max);
-                    if btn.state_key == "temp" && rem.ac_protocol == "midea" {
+            let next_val = if let Some(fv) = forced_value {
+                let v = fv.trim().to_string();
+                if btn.state_key == "temp" && crate::ac_protocol::is_known_protocol(&rem.ac_protocol) {
+                    if let Ok(t) = v.parse::<i32>() {
                         let ac = rem.state.ac.get_or_insert(AcState {
-                            temp: next_num,
+                            temp: t,
                             mode: "cool".to_string(),
                             fan: "auto".to_string(),
                         });
-                        ac.temp = next_num;
+                        ac.temp = t;
                     }
-                    next_num.to_string()
                 }
-                _ => cur,
+                v
+            } else {
+                match btn.state_type.as_str() {
+                    "toggle" => {
+                        if btn.state_key == "power" {
+                            if power_already_updated && !rem.state.power.is_empty() {
+                                rem.state.power.clone()
+                            } else if rem.state.power.eq_ignore_ascii_case("ON")
+                                || (rem.state.power.is_empty() && cur.eq_ignore_ascii_case("ON"))
+                            {
+                                "OFF".to_string()
+                            } else {
+                                "ON".to_string()
+                            }
+                        } else if cur.eq_ignore_ascii_case("ON") {
+                            "OFF".to_string()
+                        } else if cur.eq_ignore_ascii_case("Play") {
+                            "Pause".to_string()
+                        } else if cur.eq_ignore_ascii_case("Pause") {
+                            "Play".to_string()
+                        } else {
+                            "ON".to_string()
+                        }
+                    }
+                    "value" => {
+                        if btn.state_value.is_empty() {
+                            btn.label.clone()
+                        } else {
+                            btn.state_value.clone()
+                        }
+                    }
+                    "cycle" => {
+                        if btn.state_options.is_empty() {
+                            cur.clone()
+                        } else if let Some(idx) = btn
+                            .state_options
+                            .iter()
+                            .position(|o| o.eq_ignore_ascii_case(&cur))
+                        {
+                            btn.state_options[(idx + 1) % btn.state_options.len()].clone()
+                        } else {
+                            btn.state_options[0].clone()
+                        }
+                    }
+                    "step" => {
+                        let base: i32 = if btn.state_key == "temp"
+                            && crate::ac_protocol::is_known_protocol(&rem.ac_protocol)
+                        {
+                            rem.state
+                                .ac
+                                .as_ref()
+                                .map(|a| a.temp)
+                                .or_else(|| cur.parse::<i32>().ok())
+                                .unwrap_or(25)
+                        } else {
+                            cur.parse::<i32>()
+                                .or_else(|_| btn.state_default.parse::<i32>())
+                                .unwrap_or(btn.state_min)
+                        };
+                        let step = if btn.state_step == 0 { 1 } else { btn.state_step };
+                        let next_num = (base + step).clamp(btn.state_min, btn.state_max);
+                        if btn.state_key == "temp"
+                            && crate::ac_protocol::is_known_protocol(&rem.ac_protocol)
+                        {
+                            let ac = rem.state.ac.get_or_insert(AcState {
+                                temp: next_num,
+                                mode: "cool".to_string(),
+                                fan: "auto".to_string(),
+                            });
+                            ac.temp = next_num;
+                        }
+                        next_num.to_string()
+                    }
+                    _ => cur,
+                }
             };
             rem.state.values.insert(btn.state_key.clone(), next_val.clone());
             if btn.state_key == "power" && matches!(next_val.as_str(), "ON" | "OFF") {
@@ -1798,7 +2159,7 @@ impl Store {
                 rem.state.power = "OFF".to_string();
             }
             rem.state.values = next_vals;
-            if rem.ac_protocol == "midea" {
+            if crate::ac_protocol::is_known_protocol(&rem.ac_protocol) {
                 let def_temp = rem
                     .state
                     .values
@@ -1855,14 +2216,16 @@ impl Store {
                         rem.state.power = up;
                     }
                 }
-                if key == "temp" && rem.ac_protocol == "midea" {
+                if key == "temp" && crate::ac_protocol::is_known_protocol(&rem.ac_protocol) {
                     if let Ok(t) = val_str.parse::<i32>() {
+                        let (min_t, max_t) = crate::ac_protocol::protocol_temp_bounds(&rem.ac_protocol);
+                        let clamped = t.clamp(min_t, max_t);
                         let ac = rem.state.ac.get_or_insert(AcState {
-                            temp: t.clamp(17, 30),
+                            temp: clamped,
                             mode: "cool".to_string(),
                             fan: "auto".to_string(),
                         });
-                        ac.temp = t.clamp(17, 30);
+                        ac.temp = clamped;
                     }
                 }
             }

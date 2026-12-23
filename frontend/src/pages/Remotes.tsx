@@ -20,20 +20,26 @@ import type {
   ButtonColor,
   ButtonKind,
   ButtonStateType,
+  DetectedProtocol,
   LayoutSection,
   PowerRule,
   Remote,
   RemoteButton,
+  SignalMode,
 } from '@/types';
 import {
   BUTTON_STATE_PRESETS,
   colorDotHex,
   getButtonBadgeValue,
   getButtonDisabledReason,
+  getButtonSlotKey,
+  getEffectiveSignalMode,
+  getPerStateCandidates,
+  getRecordedSlotsForButton,
   getRemoteLayout,
   getRemoteStateKeys,
   getTrackedIndicators,
-  isMideaDynamicButton,
+  hasAcProtocol,
   isPowerButton,
   reorderArray,
 } from '@/utils';
@@ -83,6 +89,7 @@ export default function Remotes() {
     devices,
     remotes,
     templates,
+    acProtocols,
     selectedRemoteId,
     editMode,
     focusMode,
@@ -106,7 +113,7 @@ export default function Remotes() {
   const [remIcon, setRemIcon] = useState('🎛️');
   const [remCols, setRemCols] = useState(3);
   const [remDevId, setRemDevId] = useState('');
-  const [remAcProto, setRemAcProto] = useState<'' | 'midea'>('');
+  const [remAcProto, setRemAcProto] = useState('');
   const [remTemplate, setRemTemplate] = useState('ac');
   const [remNotes, setRemNotes] = useState('');
 
@@ -116,6 +123,7 @@ export default function Remotes() {
   const [btnIcon, setBtnIcon] = useState('');
   const [btnColor, setBtnColor] = useState<ButtonColor>('default');
   const [btnKind, setBtnKind] = useState<ButtonKind>('ir');
+  const [btnSignalMode, setBtnSignalMode] = useState<SignalMode>('');
   const [btnCode, setBtnCode] = useState('');
   const [btnRepeat, setBtnRepeat] = useState(1);
   const [btnRfFreq, setBtnRfFreq] = useState('0');
@@ -161,6 +169,9 @@ export default function Remotes() {
   const [learnCountdown, setLearnCountdown] = useState(0);
   const [learnCode, setLearnCode] = useState('');
   const [learnMessage, setLearnMessage] = useState('');
+  const [learnTargetMode, setLearnTargetMode] = useState<'pure' | 'per_state'>('pure');
+  const [learnSlotKey, setLearnSlotKey] = useState('');
+  const [learnDetectedProto, setLearnDetectedProto] = useState<DetectedProtocol | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const importRef = useRef<HTMLInputElement>(null);
@@ -168,6 +179,16 @@ export default function Remotes() {
   const activeRemote = remotes.find((r) => r.id === selectedRemoteId) || null;
   const targetDevice =
     devices.find((d) => d.id === activeRemote?.device_id) || devices[0] || null;
+  const learnSlotKeyName = learnBtn ? getButtonSlotKey(learnBtn) : '';
+  const learnCandidates =
+    activeRemote && learnBtn ? getPerStateCandidates(activeRemote, learnBtn) : [];
+  const learnRecorded =
+    activeRemote && learnBtn
+      ? getRecordedSlotsForButton(activeRemote, learnBtn).map((s) => s.toLowerCase())
+      : [];
+  const isSelectedSlotRecorded = Boolean(
+    learnSlotKey && learnRecorded.includes(learnSlotKey.trim().toLowerCase()),
+  );
 
   useEffect(
     () => () => {
@@ -215,7 +236,14 @@ export default function Remotes() {
     if (!activeRemote) {
       return;
     }
-    if (editMode && (btn.kind === 'ir' || btn.kind === 'rf') && !btn.code && !isMideaDynamicButton(activeRemote, btn)) {
+    const sigMode = getEffectiveSignalMode(activeRemote, btn);
+    const slotCount = getRecordedSlotsForButton(activeRemote, btn).length;
+    if (
+      editMode &&
+      (btn.kind === 'ir' || btn.kind === 'rf') &&
+      sigMode !== 'protocol' &&
+      ((sigMode === 'per_state' && slotCount === 0) || (sigMode === 'pure' && !btn.code))
+    ) {
       openLearn(btn);
       return;
     }
@@ -326,6 +354,7 @@ export default function Remotes() {
     setBtnIcon(btn?.icon || '');
     setBtnColor(btn?.color || 'default');
     setBtnKind(btn?.kind || 'ir');
+    setBtnSignalMode((btn?.signal_mode as SignalMode) || '');
     setBtnCode(btn?.code || '');
     setBtnRepeat(btn?.repeat || 1);
     setBtnRfFreq(btn?.rf_freq || '0');
@@ -402,6 +431,7 @@ export default function Remotes() {
       icon: btnIcon.trim(),
       color: btnColor,
       kind: btnKind,
+      signal_mode: btnSignalMode,
       code: btnCode.trim(),
       repeat: btnRepeat,
       rf_freq: btnRfFreq,
@@ -460,7 +490,7 @@ export default function Remotes() {
     }
     const initialVals: Record<string, string> = { ...(activeRemote.state?.values || {}) };
     delete initialVals.power;
-    if (activeRemote.ac_protocol === 'midea') {
+    if (hasAcProtocol(activeRemote)) {
       delete initialVals.temp;
       delete initialVals.mode;
       delete initialVals.fan;
@@ -485,7 +515,7 @@ export default function Remotes() {
     }
     const cleanValues: Record<string, string> = { ...syncValues };
     delete cleanValues.power;
-    if (activeRemote.ac_protocol === 'midea') {
+    if (hasAcProtocol(activeRemote)) {
       delete cleanValues.temp;
       delete cleanValues.mode;
       delete cleanValues.fan;
@@ -495,7 +525,7 @@ export default function Remotes() {
       mode: syncMode.trim(),
       button_id: syncBtnId,
       values: cleanValues,
-      ac: activeRemote.ac_protocol === 'midea' ? syncAc : undefined,
+      ac: hasAcProtocol(activeRemote) ? syncAc : undefined,
     });
     if (res.ok) {
       patchRemoteState(activeRemote.id, res.data.state);
@@ -588,6 +618,19 @@ export default function Remotes() {
     setLearnRfFreq(btn.rf_freq || '0');
     setLearnRfShort(false);
     setLearnCode(btn.code || '');
+    setLearnDetectedProto(null);
+    const rem = activeRemote;
+    const slotKey = getButtonSlotKey(btn);
+    const canPerState = Boolean(slotKey && (btn.state_type === 'toggle' || btn.state_type === 'step' || btn.state_type === 'cycle' || btn.state_type === 'value'));
+    const preferPerState =
+      rem && (btn.signal_mode === 'per_state' || (canPerState && getRecordedSlotsForButton(rem, btn).length > 0));
+    setLearnTargetMode(preferPerState ? 'per_state' : 'pure');
+    if (rem && canPerState) {
+      const cands = getPerStateCandidates(rem, btn);
+      setLearnSlotKey(cands[0] || '');
+    } else {
+      setLearnSlotKey('');
+    }
     setLearnMessage(
       btn.kind === 'rf'
         ? 'Dekatkan remote RF 433/315MHz ke Tuya Blaster lalu klik Mulai Rekam.'
@@ -635,9 +678,16 @@ export default function Remotes() {
 
     if (res.ok && res.data.code) {
       setLearnCode(res.data.code);
-      setLearnMessage(`Berhasil menangkap sinyal ${learnKind.toUpperCase()}!`);
-      notify('success', `Sinyal ${learnKind.toUpperCase()} tertangkap!`);
+      const det = 'detected_protocol' in res.data ? res.data.detected_protocol || null : null;
+      setLearnDetectedProto(det);
+      setLearnMessage(
+        det
+          ? `Tertangkap! Terdeteksi: ${det.summary}`
+          : `Berhasil menangkap sinyal ${learnKind.toUpperCase()}!`,
+      );
+      notify('success', det ? `Terdeteksi AC ${det.protocol.toUpperCase()}!` : `Sinyal ${learnKind.toUpperCase()} tertangkap!`);
     } else {
+      setLearnDetectedProto(null);
       setLearnMessage(res.error || 'Gagal menangkap sinyal.');
       notify('error', 'Gagal merekam', res.error);
     }
@@ -662,15 +712,73 @@ export default function Remotes() {
     if (!activeRemote || !learnBtn || !learnCode) {
       return;
     }
+    if (learnTargetMode === 'per_state') {
+      const stateKey = getButtonSlotKey(learnBtn);
+      const valKey = learnSlotKey.trim();
+      if (!stateKey || !valKey) {
+        notify('warn', 'Pilih slot nilai dulu', 'Misalnya ON, OFF, 24, 25, dll.');
+        return;
+      }
+      const res = await homeApi.setStateCode(activeRemote.id, {
+        state_key: stateKey,
+        value_key: valKey,
+        code: learnCode,
+      });
+      if (!res.ok) {
+        notify('error', 'Gagal simpan slot', res.error);
+        return;
+      }
+      if (learnBtn.signal_mode !== 'per_state') {
+        await homeApi.updateButton(activeRemote.id, learnBtn.id, {
+          kind: learnKind,
+          signal_mode: 'per_state',
+          rf_freq: learnKind === 'rf' ? learnRfFreq : '0',
+        });
+      }
+      notify('success', `Slot ${stateKey}=${valKey} tersimpan!`, 'Lanjut pilih slot berikutnya bila perlu.');
+      setLearnCode('');
+      setLearnMessage(`Slot "${valKey}" tersimpan. Pilih slot lain lalu klik Mulai Rekam, atau tutup dialog.`);
+      await fetchState();
+      return;
+    }
     const res = await homeApi.updateButton(activeRemote.id, learnBtn.id, {
       kind: learnKind,
       code: learnCode,
+      signal_mode: 'pure',
       rf_freq: learnKind === 'rf' ? learnRfFreq : '0',
     });
     if (res.ok) {
       setShowLearnDlg(false);
-      notify('success', 'Kode tersimpan ke tombol', learnBtn.label);
+      notify('success', 'Kode Pure tersimpan ke tombol', learnBtn.label);
       await fetchState();
+    }
+  };
+
+  const deleteLearnSlot = async (valKey: string) => {
+    if (!activeRemote || !learnBtn) {
+      return;
+    }
+    const stateKey = getButtonSlotKey(learnBtn);
+    if (!stateKey) {
+      return;
+    }
+    const res = await homeApi.deleteStateCode(activeRemote.id, stateKey, valKey);
+    if (res.ok) {
+      notify('info', `Slot ${stateKey}=${valKey} dihapus`);
+      await fetchState();
+    }
+  };
+
+  const applyDetectedProtocol = async (proto: DetectedProtocol) => {
+    if (!activeRemote) {
+      return;
+    }
+    const res = await homeApi.updateRemote(activeRemote.id, { ac_protocol: proto.protocol });
+    if (res.ok) {
+      notify('success', `Protokol ${proto.protocol.toUpperCase()} aktif!`, 'Sekarang tombol Power / Suhu / Mode / Fan otomatis dinamis.');
+      await fetchState();
+    } else {
+      notify('error', 'Gagal aktifkan protokol', res.error);
     }
   };
 
@@ -779,9 +887,16 @@ export default function Remotes() {
           {remotes.map((rem) => {
             const active = rem.id === selectedRemoteId;
             const total = rem.buttons.length;
-            const ready = rem.buttons.filter((b) =>
-              b.kind === 'ir' || b.kind === 'rf' ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0,
-            ).length;
+            const ready = rem.buttons.filter((b) => {
+              const mode = getEffectiveSignalMode(rem, b);
+              if (mode === 'protocol') {
+                return true;
+              }
+              if (mode === 'per_state') {
+                return getRecordedSlotsForButton(rem, b).length > 0;
+              }
+              return b.kind === 'ir' || b.kind === 'rf' ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0;
+            }).length;
             return (
               <button
                 key={rem.id}
@@ -940,7 +1055,7 @@ export default function Remotes() {
               };
 
               return layoutOrder.map((sec, secIdx) => {
-                if (sec === 'ac' && activeRemote.ac_protocol !== 'midea') {
+                if (sec === 'ac' && !hasAcProtocol(activeRemote)) {
                   return null;
                 }
                 if (sec === 'history' && (focusMode || !(activeRemote.state?.history || []).length)) {
@@ -983,7 +1098,7 @@ export default function Remotes() {
                             value={`Power: ${activeRemote.state?.power || 'OFF'}`}
                             severity={activeRemote.state?.power === 'ON' ? 'success' : 'secondary'}
                           />
-                          {activeRemote.ac_protocol === 'midea' && (
+                          {hasAcProtocol(activeRemote) && (
                             <Tag
                               value={`${ac.temp}°C • ${ac.mode.toUpperCase()} • Fan ${ac.fan}`}
                               severity="info"
@@ -1147,8 +1262,17 @@ export default function Remotes() {
                     >
                       {activeRemote.buttons.map((b) => {
                         const isSignal = b.kind === 'ir' || b.kind === 'rf';
-                        const isDynamicMidea = isMideaDynamicButton(activeRemote, b);
-                        const isReady = isDynamicMidea || (isSignal ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0);
+                        const sigMode = getEffectiveSignalMode(activeRemote, b);
+                        const slotCount = getRecordedSlotsForButton(activeRemote, b).length;
+                        const isReady =
+                          sigMode === 'protocol' ||
+                          (sigMode === 'per_state'
+                            ? slotCount > 0
+                            : isSignal
+                              ? Boolean(b.code)
+                              : b.kind === 'dp'
+                                ? Boolean(b.dp_id)
+                                : b.steps.length > 0);
                         const isLast = Boolean(activeRemote.state?.last_button_id && b.id === activeRemote.state.last_button_id);
                         const badge = getButtonBadgeValue(activeRemote, b);
                         const guard = getButtonDisabledReason(activeRemote, b);
@@ -1203,8 +1327,12 @@ export default function Remotes() {
                                 </span>
                               ) : (!focusMode || !isReady) ? (
                                 <span className="exa-mono text-[10px] opacity-70">
-                                  {isDynamicMidea
-                                    ? 'Midea 48-bit'
+                                  {sigMode === 'protocol'
+                                    ? `Auto (${activeRemote.ac_protocol.toUpperCase()})`
+                                    : sigMode === 'per_state'
+                                    ? slotCount > 0
+                                      ? `Per-State (${slotCount} slot)`
+                                      : 'Slot belum'
                                     : b.kind === 'rf'
                                     ? b.code
                                       ? `RF${b.rf_freq !== '0' ? ` ${b.rf_freq}` : ''}`
@@ -1339,12 +1467,15 @@ export default function Remotes() {
             />
           </div>
           <div className="flex flex-col gap-1">
-            <label className="text-xs font-bold">Mode Khusus AC</label>
+            <label className="text-xs font-bold">Protokol AC (Opsional — Auto-Generate)</label>
             <Dropdown
               value={remAcProto}
               options={[
-                { label: 'Remote Biasa / Custom', value: '' },
-                { label: 'Smart AC Midea (17°C–30°C ±1°C)', value: 'midea' },
+                { label: 'Universal (Pure / Per-State Slot)', value: '' },
+                ...acProtocols.map((p) => ({
+                  label: `${p.name} (${p.temp_min}°C–${p.temp_max}°C)`,
+                  value: p.id,
+                })),
               ]}
               onChange={(e) => setRemAcProto(e.value)}
             />
@@ -1413,7 +1544,20 @@ export default function Remotes() {
           {(btnKind === 'ir' || btnKind === 'rf') && (
             <>
               <div className="flex flex-col gap-1">
-                <label className="text-xs font-bold">Kode Base64</label>
+                <label className="text-xs font-bold">Mode Sinyal Tombol</label>
+                <Dropdown
+                  value={btnSignalMode}
+                  options={[
+                    { label: 'Otomatis (Per-State jika ada slot → Protocol → Pure)', value: '' },
+                    { label: 'Pure (1 Kode Tetap — TV / Kipas / Lampu / Swing / AI)', value: 'pure' },
+                    { label: 'Per-State (Kode per Nilai — Semua Merk AC / Toggle 2-Kode)', value: 'per_state' },
+                    { label: 'Protocol Engine (Auto-Generate dari Protokol AC)', value: 'protocol' },
+                  ]}
+                  onChange={(e) => setBtnSignalMode(e.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">Kode Base64 (Mode Pure)</label>
                 <InputTextarea rows={3} value={btnCode} onChange={(e) => setBtnCode(e.target.value)} className="exa-mono text-xs" />
               </div>
               {btnKind === 'ir' ? (
@@ -1714,7 +1858,7 @@ export default function Remotes() {
             </div>
           </div>
 
-          {activeRemote?.ac_protocol === 'midea' && (
+          {activeRemote && hasAcProtocol(activeRemote) && (
             <div className="exa-card-soft p-3 flex flex-col gap-2">
               <p className="text-xs font-bold text-cyan-600 dark:text-cyan-400">Koreksi Suhu &amp; Mode AC</p>
               <div className="grid grid-cols-3 gap-2">
@@ -1881,26 +2025,127 @@ export default function Remotes() {
         className="w-full max-w-md"
       >
         <div className="flex flex-col gap-4">
-          <div className="inline-flex p-1 rounded-xl exa-card-soft self-start">
-            <button
-              type="button"
-              onClick={() => setLearnKind('ir')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                learnKind === 'ir' ? 'bg-cyan-500 text-slate-950' : 'text-slate-500'
-              }`}
-            >
-              IR (Infrared)
-            </button>
-            <button
-              type="button"
-              onClick={() => setLearnKind('rf')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                learnKind === 'rf' ? 'bg-amber-500 text-slate-950' : 'text-slate-500'
-              }`}
-            >
-              RF (433/315 MHz)
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex p-1 rounded-xl exa-card-soft self-start">
+              <button
+                type="button"
+                onClick={() => setLearnKind('ir')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  learnKind === 'ir' ? 'bg-cyan-500 text-slate-950' : 'text-slate-500'
+                }`}
+              >
+                IR (Infrared)
+              </button>
+              <button
+                type="button"
+                onClick={() => setLearnKind('rf')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  learnKind === 'rf' ? 'bg-amber-500 text-slate-950' : 'text-slate-500'
+                }`}
+              >
+                RF (433/315 MHz)
+              </button>
+            </div>
+
+            {learnBtn && getButtonSlotKey(learnBtn) && (
+              <div className="inline-flex p-1 rounded-xl exa-card-soft self-start">
+                <button
+                  type="button"
+                  onClick={() => setLearnTargetMode('pure')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    learnTargetMode === 'pure' ? 'bg-slate-700 text-white' : 'text-slate-500'
+                  }`}
+                >
+                  Pure (1 Kode)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLearnTargetMode('per_state');
+                    if (activeRemote && !learnSlotKey) {
+                      const cands = getPerStateCandidates(activeRemote, learnBtn);
+                      setLearnSlotKey(cands[0] || '');
+                    }
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    learnTargetMode === 'per_state' ? 'bg-emerald-500 text-slate-950' : 'text-slate-500'
+                  }`}
+                >
+                  Slot Per-State
+                </button>
+              </div>
+            )}
           </div>
+
+          {learnTargetMode === 'per_state' && activeRemote && learnBtn && (
+            <div className="exa-card-soft p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold">
+                  Pilih Slot <code className="exa-mono text-cyan-500">{learnSlotKeyName}</code>
+                </span>
+                {isSelectedSlotRecorded && (
+                  <Button
+                    type="button"
+                    label="Hapus Slot"
+                    icon="pi pi-trash"
+                    size="small"
+                    severity="danger"
+                    text
+                    className="py-0.5 text-xs"
+                    onClick={() => void deleteLearnSlot(learnSlotKey)}
+                  />
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {learnCandidates.map((opt) => {
+                  const hasCode = learnRecorded.includes(opt.toLowerCase());
+                  const selected = learnSlotKey.toLowerCase() === opt.toLowerCase();
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        setLearnSlotKey(opt);
+                        setLearnCode('');
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-xs font-mono font-bold border cursor-pointer transition ${
+                        selected
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                          : hasCode
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40'
+                            : 'border-slate-300 dark:border-slate-700 text-slate-500'
+                      }`}
+                    >
+                      {hasCode ? '✓ ' : ''}
+                      {opt}
+                      {learnBtn.state_type === 'step' && learnBtn.state_unit ? learnBtn.state_unit : ''}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Slot hijau sudah terekam. Rekam rentang yang sering dipakai saja (mis. 23–27°C) — UI otomatis mentok di batas slot terekam.
+              </p>
+            </div>
+          )}
+
+          {learnDetectedProto && activeRemote && (
+            <div className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-3 flex flex-col gap-2">
+              <p className="text-xs font-bold text-cyan-700 dark:text-cyan-300">
+                Terdeteksi: {learnDetectedProto.summary}
+              </p>
+              {activeRemote.ac_protocol !== learnDetectedProto.protocol && (
+                <Button
+                  type="button"
+                  size="small"
+                  severity="info"
+                  icon="pi pi-bolt"
+                  label={`Aktifkan Protokol ${learnDetectedProto.protocol.toUpperCase()} (Opsional)`}
+                  onClick={() => void applyDetectedProtocol(learnDetectedProto)}
+                />
+              )}
+            </div>
+          )}
 
           {learnKind === 'rf' && (
             <div className="exa-card-soft p-3 flex flex-col gap-3">

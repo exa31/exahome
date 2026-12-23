@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod ac_protocol;
 pub mod auth;
 pub mod cli;
 pub mod db;

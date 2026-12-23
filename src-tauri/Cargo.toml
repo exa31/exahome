@@ -1,6 +1,6 @@
 [package]
 name = "exahome-desktop"
-version = "2.7.0"
+version = "2.8.0"
 edition = "2021"
 description = "ExaHome — Local Smart-Home Command Center (Tauri v2 Desktop)"
 

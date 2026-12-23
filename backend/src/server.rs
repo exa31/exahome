@@ -29,8 +29,8 @@ use crate::auth::{
     extract_client_ip, extract_user_agent, make_session_cookie_value, scope_allows,
     verify_request, RateLimiter, SESSION_COOKIE_NAME,
 };
+use crate::ac_protocol;
 use crate::db::{AccessLog, Db, NewAccessLog, ServerSettings};
-use crate::midea;
 use crate::openapi;
 use crate::store::{templates, Button, Remote, Store};
 use crate::tuya::{cloud, ir_rf, lan};
@@ -97,6 +97,7 @@ impl AppState {
             "devices": devs,
             "remotes": data.remotes,
             "templates": templates(),
+            "ac_protocols": ac_protocol::list_protocols(),
             "lan_ip": lan_ip,
             "lan_url": format!("http://{lan_ip}:{port}"),
             "port": port,
@@ -192,8 +193,14 @@ impl ServerHandle {
 }
 
 fn describe_action(method: &str, path: &str) -> String {
-    if path.ends_with("/ac-midea") {
-        return "Smart AC Midea".to_string();
+    if path.ends_with("/ac-midea") || path.ends_with("/ac") {
+        return "Smart AC Protocol".to_string();
+    }
+    if path.contains("/state-codes") {
+        return match method {
+            "DELETE" => "Hapus slot Per-State".to_string(),
+            _ => "Simpan slot Per-State".to_string(),
+        };
     }
     if path.ends_with("/press") {
         return "Tekan tombol remote".to_string();
@@ -440,7 +447,13 @@ pub fn build_router(state: AppState) -> Router {
             put(api_update_remote).delete(api_delete_remote),
         )
         .route("/remotes/{id}/state", put(api_sync_remote_state))
+        .route("/remotes/{id}/state-codes", put(api_set_remote_state_code))
+        .route(
+            "/remotes/{id}/state-codes/{state_key}/{value_key}",
+            delete(api_delete_remote_state_code),
+        )
         .route("/remotes/{id}/layout", put(api_update_remote_layout))
+        .route("/remotes/{id}/ac", post(api_ac_midea))
         .route("/remotes/{id}/ac-midea", post(api_ac_midea))
         .route("/remotes/{id}/buttons", post(api_create_button))
         .route(
@@ -976,8 +989,20 @@ async fn api_learn_ir(
         .and_then(Value::as_u64)
         .filter(|&c| c == 1 || c == 2)
         .map(|c| c as u8);
-    let res = ir_rf::learn_ir(&dev, timeout, ct).await;
+    let mut res = ir_rf::learn_ir(&dev, timeout, ct).await;
     let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
+    if ok {
+        if let Some(code) = res.get("code").and_then(Value::as_str).map(str::to_string) {
+            if let Some(det) = ac_protocol::detect_ir_protocol(&code) {
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert(
+                        "detected_protocol".to_string(),
+                        serde_json::to_value(det).unwrap_or(Value::Null),
+                    );
+                }
+            }
+        }
+    }
     maybe_save_ct(&state, &dev.id, dev.control_type, &res);
     (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
 }
@@ -1201,6 +1226,60 @@ async fn api_sync_remote_state(
     }
 }
 
+#[derive(Deserialize)]
+struct SetStateCodeBody {
+    state_key: String,
+    value_key: String,
+    code: String,
+}
+
+async fn api_set_remote_state_code(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<SetStateCodeBody>,
+) -> impl IntoResponse {
+    match state
+        .store
+        .set_remote_state_code(&id, &body.state_key, &body.value_key, &body.code)
+    {
+        Ok(Some(remote)) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true, "remote": remote })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_delete_remote_state_code(
+    State(state): State<AppState>,
+    AxumPath((id, state_key, value_key)): AxumPath<(String, String, String)>,
+) -> impl IntoResponse {
+    match state
+        .store
+        .delete_remote_state_code(&id, &state_key, &value_key)
+    {
+        Ok(Some(remote)) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true, "remote": remote })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
 async fn api_ac_midea(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1227,7 +1306,20 @@ async fn api_ac_midea(
     let mode = body.get("mode").and_then(Value::as_str).unwrap_or("cool");
     let fan = body.get("fan").and_then(Value::as_str).unwrap_or("auto");
 
-    let code = midea::encode_midea_ac(power, temp, mode, fan);
+    let proto = if ac_protocol::is_known_protocol(&rem.ac_protocol) {
+        rem.ac_protocol.as_str()
+    } else {
+        "midea"
+    };
+    let code = match ac_protocol::encode_ac(proto, power, temp, mode, fan) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e })),
+            );
+        }
+    };
     let res = ir_rf::send_ir(&dev, &code, 1, 0, None).await;
     if res.get("ok").and_then(Value::as_bool) != Some(true) {
         return (StatusCode::BAD_REQUEST, Json(res));
@@ -1246,6 +1338,7 @@ async fn api_ac_midea(
             "latency_ms": res.get("latency_ms"),
             "remote_state": remote_state,
             "ac": remote_state.as_ref().and_then(|s| s.ac.clone()),
+            "protocol": proto,
         })),
     )
 }
@@ -1422,9 +1515,24 @@ async fn api_press_button(
             Json(json!({ "ok": false, "error": "Belum ada perangkat Tuya terdaftar." })),
         );
     };
-    if crate::store::is_midea_dynamic_button(&rem, &btn) {
-        let (next_power, next_ac) = crate::store::compute_next_midea_for_button(&rem, &btn);
-        let code = midea::encode_midea_ac(next_power, next_ac.temp, &next_ac.mode, &next_ac.fan);
+    let sig_mode = crate::store::effective_signal_mode(&rem, &btn);
+    if sig_mode == "protocol" {
+        let (next_power, next_ac) = crate::store::compute_next_ac_for_button(&rem, &btn);
+        let code = match ac_protocol::encode_ac(
+            &rem.ac_protocol,
+            next_power,
+            next_ac.temp,
+            &next_ac.mode,
+            &next_ac.fan,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": e })),
+                );
+            }
+        };
         let res = ir_rf::send_ir(&dev, &code, 1, 0, None).await;
         if res.get("ok").and_then(Value::as_bool) != Some(true) {
             return (StatusCode::BAD_REQUEST, Json(res));
@@ -1450,7 +1558,62 @@ async fn api_press_button(
                 "latency_ms": res.get("latency_ms"),
                 "remote_state": remote_state,
                 "ac": remote_state.as_ref().and_then(|s| s.ac.clone()),
-                "midea_dynamic": true,
+                "signal_mode": "protocol",
+                "protocol": rem.ac_protocol,
+            })),
+        );
+    }
+
+    if sig_mode == "per_state" {
+        let state_key = if crate::store::is_power_button(&btn) {
+            "power".to_string()
+        } else {
+            btn.state_key.trim().to_ascii_lowercase()
+        };
+        let target = match crate::store::compute_next_per_state_target(&rem, &btn) {
+            Ok(t) => t,
+            Err(msg) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "ok": false, "blocked": true, "error": msg })),
+                );
+            }
+        };
+        let Some(code) = crate::store::lookup_state_code(&rem, &state_key, &target) else {
+            let label = crate::store::resolve_state_label(&rem, &state_key);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error": format!(
+                        "Kode untuk {label} = {target} belum direkam. Buka Atur & Rekam untuk merekam slot ini."
+                    ),
+                })),
+            );
+        };
+        let res = if btn.kind == "rf" {
+            ir_rf::send_rf(&dev, code, btn.rf_times, None).await
+        } else {
+            ir_rf::send_ir(&dev, code, btn.repeat, 150, None).await
+        };
+        if res.get("ok").and_then(Value::as_bool) != Some(true) {
+            return (StatusCode::BAD_REQUEST, Json(res));
+        }
+        maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+        let remote_state = state
+            .store
+            .record_remote_press_with_value(&id, &btn_id, Some(&target))
+            .ok()
+            .flatten();
+        state.broadcast_state("remote_state", Some(&id));
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "latency_ms": res.get("latency_ms"),
+                "remote_state": remote_state,
+                "signal_mode": "per_state",
+                "target_value": target,
             })),
         );
     }
@@ -2779,7 +2942,7 @@ mod tests {
         assert!(p1);
         assert_eq!((ac1.temp, ac1.mode.as_str(), ac1.fan.as_str()), (26, "cool", "auto"));
         assert_eq!(
-            midea::encode_midea_frame(p1, ac1.temp, &ac1.mode, &ac1.fan),
+            crate::midea::encode_midea_frame(p1, ac1.temp, &ac1.mode, &ac1.fan),
             [0xB2, 0x4D, 0xBF, 0x40, 0xD0, 0x2F]
         );
         store
@@ -2793,7 +2956,7 @@ mod tests {
             let (p, ac) = crate::store::compute_next_midea_for_button(&cur, &n_up);
             assert!(p);
             assert_eq!(ac.temp, *exp_t);
-            let frame = midea::encode_midea_frame(p, ac.temp, &ac.mode, &ac.fan);
+            let frame = crate::midea::encode_midea_frame(p, ac.temp, &ac.mode, &ac.fan);
             assert_eq!(frame[4], *exp_b4);
             store
                 .record_ac_state_with_button(&r.id, p, ac.temp, &ac.mode, &ac.fan, Some(&n_up.id))
@@ -2806,7 +2969,7 @@ mod tests {
             let (p, ac) = crate::store::compute_next_midea_for_button(&cur, &n_down);
             assert!(p);
             assert_eq!(ac.temp, exp_t);
-            let frame = midea::encode_midea_frame(p, ac.temp, &ac.mode, &ac.fan);
+            let frame = crate::midea::encode_midea_frame(p, ac.temp, &ac.mode, &ac.fan);
             assert_eq!(frame[4], exp_b4);
             store
                 .record_ac_state_with_button(&r.id, p, ac.temp, &ac.mode, &ac.fan, Some(&n_down.id))
@@ -2853,7 +3016,7 @@ mod tests {
         let (p_off, ac_off) = crate::store::compute_next_midea_for_button(&cur, &n_pwr);
         assert!(!p_off);
         assert_eq!(
-            midea::encode_midea_frame(p_off, ac_off.temp, &ac_off.mode, &ac_off.fan),
+            crate::midea::encode_midea_frame(p_off, ac_off.temp, &ac_off.mode, &ac_off.fan),
             [0xB2, 0x4D, 0x7B, 0x84, 0xE0, 0x1F]
         );
         let st_off = store
@@ -2865,5 +3028,118 @@ mod tests {
         assert_eq!(st_off.last_button_id, n_pwr.id);
 
         let _ = (pwr.id, suhu_up.id, suhu_down.id, mode_btn.id, fan_btn.id, swing_btn.id, led_btn.id, ai_btn.id);
+    }
+
+    #[tokio::test]
+    async fn per_state_signal_mode_steps_across_recorded_slots_and_guards_bounds() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, initial_secret) = Db::open(dir.path()).unwrap();
+        let ctrl_sec = initial_secret.unwrap();
+
+        // Brand-agnostic remote (ac_protocol == "")
+        let rem = store
+            .create_remote(&json!({ "name": "AC Merk Custom", "template": "empty", "ac_protocol": "" }))
+            .unwrap();
+        let pwr = store
+            .upsert_button(
+                &rem.id,
+                &json!({ "label": "ON / OFF", "kind": "ir", "signal_mode": "per_state", "state_key": "power", "state_type": "toggle", "state_power": "TOGGLE" }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let suhu_up = store
+            .upsert_button(
+                &rem.id,
+                &json!({ "label": "Suhu +", "kind": "ir", "signal_mode": "per_state", "state_key": "temp", "state_type": "step", "state_min": 16, "state_max": 30, "state_step": 1, "state_unit": "°C", "state_default": "25" }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let suhu_down = store
+            .upsert_button(
+                &rem.id,
+                &json!({ "label": "Suhu -", "kind": "ir", "signal_mode": "per_state", "state_key": "temp", "state_type": "step", "state_min": 16, "state_max": 30, "state_step": -1, "state_unit": "°C", "state_default": "25" }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let swing = store
+            .upsert_button(
+                &rem.id,
+                &json!({ "label": "Swing", "kind": "ir", "signal_mode": "pure" }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+
+        // Record non-contiguous slots: power ON/OFF + temp 23, 25, 27
+        store.set_remote_state_code(&rem.id, "power", "ON", "CODE_PWR_ON").unwrap();
+        store.set_remote_state_code(&rem.id, "power", "OFF", "CODE_PWR_OFF").unwrap();
+        store.set_remote_state_code(&rem.id, "temp", "23", "CODE_T23").unwrap();
+        store.set_remote_state_code(&rem.id, "temp", "25", "CODE_T25").unwrap();
+        store.set_remote_state_code(&rem.id, "temp", "27", "CODE_T27").unwrap();
+
+        let r = store.get_remote(&rem.id).unwrap();
+        assert_eq!(crate::store::effective_signal_mode(&r, &pwr), "per_state");
+        assert_eq!(crate::store::effective_signal_mode(&r, &suhu_up), "per_state");
+        assert_eq!(crate::store::effective_signal_mode(&r, &suhu_down), "per_state");
+        assert_eq!(crate::store::effective_signal_mode(&r, &swing), "pure");
+
+        // Power ON -> 23 -> 25 -> 27 (jumps straight across recorded slots)
+        store.sync_remote_state(&rem.id, &json!({ "power": "ON", "values": { "temp": "23" } })).unwrap();
+        let r = store.get_remote(&rem.id).unwrap();
+        assert_eq!(crate::store::compute_next_per_state_target(&r, &suhu_up).unwrap(), "25");
+        assert!(crate::store::evaluate_button_condition(&r, &suhu_down).is_err());
+
+        // HTTP guard returns 409 Conflict proactively at lower bound 23°C
+        let state = AppState::new(store.clone(), db, "int_tok_ps".to_string(), None);
+        let router = build_router(state);
+        let mut req_min = HttpRequest::builder()
+            .method("POST")
+            .uri(format!("/api/v1/remotes/{}/buttons/{}/press", rem.id, suhu_down.id))
+            .header("authorization", format!("Bearer {ctrl_sec}"))
+            .body(Body::empty())
+            .unwrap();
+        req_min
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9010))));
+        let resp_min = router.clone().oneshot(req_min).await.unwrap();
+        assert_eq!(resp_min.status(), StatusCode::CONFLICT);
+        let body_min: Value = serde_json::from_slice(&axum::body::to_bytes(resp_min.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(body_min["error"].as_str().unwrap_or("").contains("Mentok 23"));
+
+        // Step 23 -> 25 -> 27 -> blocked at max 27°C
+        store.record_remote_press_with_value(&rem.id, &suhu_up.id, Some("25")).unwrap();
+        let r25 = store.get_remote(&rem.id).unwrap();
+        assert_eq!(crate::store::compute_next_per_state_target(&r25, &suhu_up).unwrap(), "27");
+        assert_eq!(crate::store::compute_next_per_state_target(&r25, &suhu_down).unwrap(), "23");
+
+        store.record_remote_press_with_value(&rem.id, &suhu_up.id, Some("27")).unwrap();
+        let r27 = store.get_remote(&rem.id).unwrap();
+        assert!(crate::store::evaluate_button_condition(&r27, &suhu_up).is_err());
+
+        let mut req_max = HttpRequest::builder()
+            .method("POST")
+            .uri(format!("/api/v1/remotes/{}/buttons/{}/press", rem.id, suhu_up.id))
+            .header("authorization", format!("Bearer {ctrl_sec}"))
+            .body(Body::empty())
+            .unwrap();
+        req_max
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9011))));
+        let resp_max = router.oneshot(req_max).await.unwrap();
+        assert_eq!(resp_max.status(), StatusCode::CONFLICT);
+        let body_max: Value = serde_json::from_slice(&axum::body::to_bytes(resp_max.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(body_max["error"].as_str().unwrap_or("").contains("Mentok 27"));
+
+        // Explicit signal_mode: "pure" overrides protocol mode even on a Midea remote
+        let m_rem = store.create_remote(&json!({ "name": "Midea Pure Override", "template": "empty", "ac_protocol": "midea" })).unwrap();
+        let m_up = store
+            .upsert_button(&m_rem.id, &json!({ "label": "Suhu +", "kind": "ir", "signal_mode": "pure" }), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(crate::store::effective_signal_mode(&m_rem, &m_up), "pure");
     }
 }

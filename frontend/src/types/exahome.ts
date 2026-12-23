@@ -17,10 +17,28 @@ export interface MacroStep {
 }
 
 export type ButtonKind = 'ir' | 'rf' | 'dp' | 'macro';
+export type SignalMode = '' | 'pure' | 'per_state' | 'protocol';
 export type ButtonColor = 'default' | 'red' | 'green' | 'blue' | 'amber' | 'purple';
 export type PowerRule = '' | 'ON' | 'OFF' | 'TOGGLE';
 export type ButtonStateType = 'none' | 'toggle' | 'cycle' | 'value' | 'step';
 export type LayoutSection = 'status' | 'ac' | 'buttons' | 'history';
+
+export interface AcProtocolMeta {
+  id: string;
+  name: string;
+  temp_min: number;
+  temp_max: number;
+}
+
+export interface DetectedProtocol {
+  protocol: string;
+  name: string;
+  power: boolean;
+  temp: number;
+  mode: string;
+  fan: string;
+  summary: string;
+}
 
 export interface RemoteButton {
   id: string;
@@ -28,6 +46,7 @@ export interface RemoteButton {
   icon: string;
   color: ButtonColor;
   kind: ButtonKind;
+  signal_mode?: SignalMode;
   code: string;
   repeat: number;
   rf_freq: string;
@@ -89,9 +108,10 @@ export interface Remote {
   icon: string;
   device_id: string;
   columns: number;
-  ac_protocol: '' | 'midea';
+  ac_protocol: string;
   notes: string;
   buttons: RemoteButton[];
+  state_codes?: Record<string, Record<string, string>>;
   layout?: LayoutSection[];
   state: RemoteState;
   created_at: string;
@@ -117,6 +137,7 @@ export interface HomeStatePayload {
   devices: Device[];
   remotes: Remote[];
   templates: TemplateSummary[];
+  ac_protocols?: AcProtocolMeta[];
   lan_ip: string;
   lan_url: string;
   port: number;

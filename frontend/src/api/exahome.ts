@@ -3,6 +3,7 @@ import type {
   AcState,
   ApiSecret,
   AuthStatus,
+  DetectedProtocol,
   Device,
   HomeStatePayload,
   LogStats,
@@ -73,8 +74,16 @@ export const homeApi = {
   learnIr: (
     id: string,
     timeout = 15,
-  ): Promise<ApiResult<{ ok: boolean; code?: string; pulse_count?: number; control_type?: number; error?: string }>> =>
-    apiRequest(`/api/v1/devices/${id}/learn`, { method: 'POST', body: { timeout } }),
+  ): Promise<
+    ApiResult<{
+      ok: boolean;
+      code?: string;
+      pulse_count?: number;
+      control_type?: number;
+      detected_protocol?: DetectedProtocol | null;
+      error?: string;
+    }>
+  > => apiRequest(`/api/v1/devices/${id}/learn`, { method: 'POST', body: { timeout } }),
   sendIr: (
     id: string,
     code: string,
@@ -127,7 +136,22 @@ export const homeApi = {
     id: string,
     payload: { power: boolean; temp: number; mode: string; fan: string },
   ): Promise<ApiResult<{ ok: boolean; latency_ms?: number; remote_state?: RemoteState; ac?: AcState; error?: string }>> =>
-    apiRequest(`/api/v1/remotes/${id}/ac-midea`, { method: 'POST', body: payload }),
+    apiRequest(`/api/v1/remotes/${id}/ac`, { method: 'POST', body: payload }),
+
+  setStateCode: (
+    remId: string,
+    payload: { state_key: string; value_key: string; code: string },
+  ): Promise<ApiResult<{ ok: boolean; remote: Remote; error?: string }>> =>
+    apiRequest(`/api/v1/remotes/${remId}/state-codes`, { method: 'PUT', body: payload }),
+  deleteStateCode: (
+    remId: string,
+    stateKey: string,
+    valueKey: string,
+  ): Promise<ApiResult<{ ok: boolean; remote: Remote; error?: string }>> =>
+    apiRequest(
+      `/api/v1/remotes/${remId}/state-codes/${encodeURIComponent(stateKey)}/${encodeURIComponent(valueKey)}`,
+      { method: 'DELETE' },
+    ),
 
   createButton: (remId: string, payload: Partial<RemoteButton>): Promise<ApiResult<{ ok: boolean; button: RemoteButton }>> =>
     apiRequest(`/api/v1/remotes/${remId}/buttons`, { method: 'POST', body: payload }),
