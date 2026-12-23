@@ -336,6 +336,7 @@ export interface TrackedIndicator {
   max: number;
   step: number;
   unit: string;
+  resetOnPowerOff: boolean;
 }
 
 export const DEFAULT_LAYOUT: LayoutSection[] = ['status', 'ac', 'buttons', 'history'];
@@ -386,15 +387,24 @@ export function getTrackedIndicators(rem: Remote): TrackedIndicator[] {
         max: b.state_max ?? 100,
         step: Math.abs(b.state_step || 1),
         unit: b.state_unit || '',
+        resetOnPowerOff: Boolean(b.reset_on_power_off),
       });
     } else if (stype === 'value' && b.state_value && !existing.options.includes(b.state_value)) {
       existing.options.push(b.state_value);
+      if (b.reset_on_power_off) {
+        existing.resetOnPowerOff = true;
+      }
     } else if (stype === 'cycle' && b.state_options?.length) {
       for (const opt of b.state_options) {
         if (!existing.options.includes(opt)) {
           existing.options.push(opt);
         }
       }
+      if (b.reset_on_power_off) {
+        existing.resetOnPowerOff = true;
+      }
+    } else if (b.reset_on_power_off) {
+      existing.resetOnPowerOff = true;
     }
   }
   return Array.from(map.values()).filter((ind) => ind.key !== 'power' && !(rem.ac_protocol === 'midea' && ['temp', 'mode', 'fan'].includes(ind.key)));

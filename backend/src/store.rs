@@ -171,6 +171,8 @@ pub struct Button {
     #[serde(default)]
     pub require_state_always: bool,
     #[serde(default)]
+    pub reset_on_power_off: Option<bool>,
+    #[serde(default)]
     pub notes: String,
 }
 
@@ -449,6 +451,43 @@ fn infer_button_state_defaults(b: &mut Button) {
     b.state_type = "none".to_string();
 }
 
+fn should_default_reset_on_power_off(key: &str) -> bool {
+    matches!(key, "ai" | "sleep" | "turbo" | "eco" | "timer")
+}
+
+fn apply_power_off_resets(rem: &mut Remote, skip_keys: Option<&serde_json::Map<String, Value>>) {
+    let resets: Vec<(String, String)> = rem
+        .buttons
+        .iter()
+        .filter(|b| {
+            b.reset_on_power_off == Some(true)
+                && b.state_type != "none"
+                && !b.state_key.is_empty()
+                && !b.state_key.eq_ignore_ascii_case("power")
+        })
+        .map(|b| {
+            let def = b.state_default.trim();
+            (
+                b.state_key.clone(),
+                if def.is_empty() {
+                    "OFF".to_string()
+                } else {
+                    def.to_string()
+                },
+            )
+        })
+        .collect();
+
+    for (key, default_val) in resets {
+        if let Some(skips) = skip_keys {
+            if skips.keys().any(|k| slugify_key(k) == key) {
+                continue;
+            }
+        }
+        rem.state.values.insert(key, default_val);
+    }
+}
+
 fn normalize_button(mut b: Button) -> Button {
     if b.id.trim().is_empty() {
         b.id = new_id("btn");
@@ -525,6 +564,11 @@ fn normalize_button(mut b: Button) -> Button {
                 b.state_step = 1;
             }
         }
+    }
+    if b.reset_on_power_off.is_none() {
+        b.reset_on_power_off = Some(
+            b.state_type != "none" && should_default_reset_on_power_off(&b.state_key),
+        );
     }
     b
 }
@@ -712,6 +756,7 @@ fn mk_btn(label: &str, icon: &str, color: &str, kind: &str, sp: &str, sm: &str) 
         require_state_key: String::new(),
         require_state_value: String::new(),
         require_state_always: false,
+        reset_on_power_off: None,
         notes: String::new(),
     }
 }
@@ -1528,6 +1573,9 @@ impl Store {
             }
             derived_label = Some(format!("{}: {next_val}{unit_suffix}", btn.state_label));
         }
+        if is_power_button(&btn) && rem.state.power == "OFF" {
+            apply_power_off_resets(rem, None);
+        }
         rem.state.updated_at = now.clone();
         rem.state.source = "press".to_string();
         rem.state.history.insert(
@@ -1660,6 +1708,9 @@ impl Store {
                     .values
                     .insert("power".to_string(), rem.state.power.clone());
             }
+            if rem.state.power == "OFF" {
+                apply_power_off_resets(rem, payload.get("values").and_then(Value::as_object));
+            }
         }
         if let Some(m) = payload.get("mode").and_then(Value::as_str) {
             rem.state.mode = m.trim().to_string();
@@ -1753,6 +1804,7 @@ impl Store {
             rem.state.last_label = "AC OFF".to_string();
             rem.state.last_icon = "⏻".to_string();
             rem.state.values.insert("power".to_string(), "OFF".to_string());
+            apply_power_off_resets(rem, None);
         }
         rem.state.values.insert("temp".to_string(), ac.temp.to_string());
         rem.state.values.insert("mode".to_string(), ac.mode.clone());

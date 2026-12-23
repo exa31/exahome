@@ -2456,4 +2456,104 @@ mod tests {
         assert_eq!(st.values.get("power").map(String::as_str), Some("ON"));
         assert_eq!(st.values.get("ai").map(String::as_str), Some("ON"));
     }
+
+    #[tokio::test]
+    async fn power_off_resets_volatile_button_states_like_ai() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let rem = store
+            .create_remote(&json!({ "name": "Midea AC", "template": "empty", "ac_protocol": "midea" }))
+            .unwrap();
+
+        let pwr = store
+            .upsert_button(
+                &rem.id,
+                &json!({ "label": "ON / OFF", "kind": "ir", "state_power": "TOGGLE" }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let suhu_up = store
+            .upsert_button(&rem.id, &json!({ "label": "Suhu +", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let led = store
+            .upsert_button(&rem.id, &json!({ "label": "LED", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let swing = store
+            .upsert_button(&rem.id, &json!({ "label": "Swing", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let ai = store
+            .upsert_button(&rem.id, &json!({ "label": "AI", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let sleep = store
+            .upsert_button(&rem.id, &json!({ "label": "Sleep", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let turbo = store
+            .upsert_button(&rem.id, &json!({ "label": "Turbo", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let eco = store
+            .upsert_button(&rem.id, &json!({ "label": "Eco", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let timer = store
+            .upsert_button(&rem.id, &json!({ "label": "Timer", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+
+        // 1. Verify smart defaults
+        assert_eq!(ai.reset_on_power_off, Some(true));
+        assert_eq!(sleep.reset_on_power_off, Some(true));
+        assert_eq!(turbo.reset_on_power_off, Some(true));
+        assert_eq!(eco.reset_on_power_off, Some(true));
+        assert_eq!(timer.reset_on_power_off, Some(true));
+        assert_eq!(suhu_up.reset_on_power_off, Some(false));
+        assert_eq!(led.reset_on_power_off, Some(false));
+        assert_eq!(swing.reset_on_power_off, Some(false));
+
+        // 2. Power ON -> AI ON, LED OFF, Suhu 26 -> Power OFF -> AI resets to OFF, temp/LED preserved
+        let st_on = store.record_remote_press(&rem.id, &pwr.id).unwrap().unwrap();
+        assert_eq!(st_on.power, "ON");
+        store.record_remote_press(&rem.id, &ai.id).unwrap();
+        store.record_remote_press(&rem.id, &led.id).unwrap();
+        let st_temp = store.record_remote_press(&rem.id, &suhu_up.id).unwrap().unwrap();
+        assert_eq!(st_temp.values.get("ai").map(String::as_str), Some("ON"));
+        assert_eq!(st_temp.values.get("led").map(String::as_str), Some("OFF"));
+        assert_eq!(st_temp.values.get("temp").map(String::as_str), Some("26"));
+
+        let st_off = store.record_remote_press(&rem.id, &pwr.id).unwrap().unwrap();
+        assert_eq!(st_off.power, "OFF");
+        assert_eq!(st_off.values.get("ai").map(String::as_str), Some("OFF"));
+        assert_eq!(st_off.values.get("led").map(String::as_str), Some("OFF"));
+        assert_eq!(st_off.values.get("temp").map(String::as_str), Some("26"));
+
+        // 3. Power ON again -> AI stays OFF; turn AI ON -> AC Midea OFF resets AI to OFF
+        store.record_remote_press(&rem.id, &pwr.id).unwrap();
+        let st_ai = store.record_remote_press(&rem.id, &ai.id).unwrap().unwrap();
+        assert_eq!(st_ai.values.get("ai").map(String::as_str), Some("ON"));
+        let st_ac_off = store.record_ac_state(&rem.id, false, 26, "cool", "auto").unwrap().unwrap();
+        assert_eq!(st_ac_off.power, "OFF");
+        assert_eq!(st_ac_off.values.get("ai").map(String::as_str), Some("OFF"));
+
+        // 4. Quick OFF sync resets AI to OFF
+        store.sync_remote_state(&rem.id, &json!({ "power": "ON", "values": { "ai": "ON" } })).unwrap();
+        let st_qoff = store.sync_remote_state(&rem.id, &json!({ "power": "OFF" })).unwrap().unwrap();
+        assert_eq!(st_qoff.values.get("ai").map(String::as_str), Some("OFF"));
+
+        // 5. Explicit reset_on_power_off: false on AI is preserved and prevents auto-reset
+        let ai_persist = store
+            .upsert_button(&rem.id, &json!({ "reset_on_power_off": false }), Some(&ai.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(ai_persist.reset_on_power_off, Some(false));
+        store.sync_remote_state(&rem.id, &json!({ "power": "ON", "values": { "ai": "ON" } })).unwrap();
+        let st_keep = store.record_remote_press(&rem.id, &pwr.id).unwrap().unwrap();
+        assert_eq!(st_keep.power, "OFF");
+        assert_eq!(st_keep.values.get("ai").map(String::as_str), Some("ON"));
+    }
 }

@@ -1,7 +1,7 @@
 {
   "name": "exahome",
   "private": true,
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "ExaHome — Local Smart-Home Command Center (Desktop + Headless Server)",
   "scripts": {
     "dev:fe": "npm --prefix frontend run dev",

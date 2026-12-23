@@ -135,6 +135,7 @@ export default function Remotes() {
   const [btnGuardMode, setBtnGuardMode] = useState<'auto' | 'always' | 'custom'>('auto');
   const [btnReqKey, setBtnReqKey] = useState('power');
   const [btnReqVal, setBtnReqVal] = useState('ON');
+  const [btnResetOnPowerOff, setBtnResetOnPowerOff] = useState(false);
 
   const [showSyncDlg, setShowSyncDlg] = useState(false);
   const [syncPower, setSyncPower] = useState('');
@@ -357,6 +358,7 @@ export default function Remotes() {
       setBtnReqKey('power');
       setBtnReqVal('ON');
     }
+    setBtnResetOnPowerOff(Boolean(btn?.reset_on_power_off));
     setShowBtnDlg(true);
   };
 
@@ -416,6 +418,7 @@ export default function Remotes() {
       require_state_always: btnGuardMode === 'always',
       require_state_key: btnGuardMode === 'custom' ? btnReqKey.trim() : btnGuardMode === 'auto' ? '' : '',
       require_state_value: btnGuardMode === 'custom' ? btnReqVal.trim() || 'ON' : '',
+      reset_on_power_off: btnResetOnPowerOff,
     };
     const res = editingBtn
       ? await homeApi.updateButton(activeRemote.id, editingBtn.id, payload)
@@ -1559,6 +1562,21 @@ export default function Remotes() {
               </div>
             </div>
 
+            {btnStateType !== 'none' && btnStateKey.trim().toLowerCase() !== 'power' && (
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold">Reset ke Default saat Power OFF</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Cocok untuk fitur seperti AI, Sleep, Turbo, Eco, atau Timer yang mati otomatis saat perangkat dimatikan.
+                  </p>
+                </div>
+                <InputSwitch
+                  checked={btnResetOnPowerOff}
+                  onChange={(e) => setBtnResetOnPowerOff(Boolean(e.value))}
+                />
+              </div>
+            )}
+
             <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 flex flex-col gap-2.5">
               <p className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
                 Kondisi Aktif Tombol (Disable jika tidak cocok)
@@ -1652,7 +1670,19 @@ export default function Remotes() {
                   { label: 'ON', value: 'ON' },
                   { label: 'OFF', value: 'OFF' },
                 ]}
-                onChange={(e) => setSyncPower(e.value)}
+                onChange={(e) => {
+                  const nextPower = e.value;
+                  setSyncPower(nextPower);
+                  if (nextPower === 'OFF' && activeRemote) {
+                    const nextVals = { ...syncValues };
+                    for (const ind of getTrackedIndicators(activeRemote)) {
+                      if (ind.resetOnPowerOff) {
+                        nextVals[ind.key] = ind.defaultValue || 'OFF';
+                      }
+                    }
+                    setSyncValues(nextVals);
+                  }
+                }}
               />
             </div>
             <div className="flex flex-col gap-1">
