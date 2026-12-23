@@ -407,6 +407,7 @@
 
 .p-toast {
   z-index: 9999 !important;
+  max-width: calc(100vw - 1.5rem) !important;
 }
 
 /* Mobile PWA App Shell & Safe-Area Support */

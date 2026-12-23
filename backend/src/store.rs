@@ -1372,6 +1372,15 @@ impl Store {
             created
         };
 
+        if rem.buttons.iter().any(is_power_button) {
+            for b in &mut rem.buttons {
+                if !is_power_button(b) && !b.require_state_always && b.require_state_key.is_empty() {
+                    b.require_state_key = "power".to_string();
+                    b.require_state_value = "ON".to_string();
+                }
+            }
+        }
+
         Self::write_atomic(&self.path, &guard)?;
         Ok(Some(saved))
     }
@@ -1610,22 +1619,6 @@ impl Store {
             Self::write_atomic(&self.path, &guard)?;
             return Ok(Some(cloned));
         }
-        if let Some(p) = payload.get("power").and_then(Value::as_str) {
-            let up = p.trim().to_ascii_uppercase();
-            rem.state.power = match up.as_str() {
-                "ON" => "ON".to_string(),
-                "OFF" => "OFF".to_string(),
-                _ => String::new(),
-            };
-            if !rem.state.power.is_empty() {
-                rem.state
-                    .values
-                    .insert("power".to_string(), rem.state.power.clone());
-            }
-        }
-        if let Some(m) = payload.get("mode").and_then(Value::as_str) {
-            rem.state.mode = m.trim().to_string();
-        }
         if let Some(vals_obj) = payload.get("values").and_then(Value::as_object) {
             for (k, v) in vals_obj {
                 let key = slugify_key(k);
@@ -1654,6 +1647,22 @@ impl Store {
                     }
                 }
             }
+        }
+        if let Some(p) = payload.get("power").and_then(Value::as_str) {
+            let up = p.trim().to_ascii_uppercase();
+            rem.state.power = match up.as_str() {
+                "ON" => "ON".to_string(),
+                "OFF" => "OFF".to_string(),
+                _ => String::new(),
+            };
+            if !rem.state.power.is_empty() {
+                rem.state
+                    .values
+                    .insert("power".to_string(), rem.state.power.clone());
+            }
+        }
+        if let Some(m) = payload.get("mode").and_then(Value::as_str) {
+            rem.state.mode = m.trim().to_string();
         }
         if let Some(ac_val) = payload.get("ac") {
             if let Ok(ac_raw) = serde_json::from_value::<AcState>(ac_val.clone()) {

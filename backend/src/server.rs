@@ -2416,4 +2416,44 @@ mod tests {
         // silence unused warnings for initial button IDs
         let _ = (pwr.id, suhu_up.id, ai_btn.id, force_btn.id, custom_guard.id);
     }
+
+    #[tokio::test]
+    async fn sync_explicit_power_overrides_stale_values_power() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let rem = store.create_remote(&json!({ "name": "Sync Test", "template": "empty" })).unwrap();
+
+        // Add non-power button FIRST, then Power button AFTER — auto-guard must retroactively apply
+        let non_pwr = store
+            .upsert_button(&rem.id, &json!({ "label": "AI", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        assert!(non_pwr.require_state_key.is_empty());
+        store
+            .upsert_button(
+                &rem.id,
+                &json!({ "label": "Power", "kind": "ir", "state_type": "toggle", "state_key": "power" }),
+                None,
+            )
+            .unwrap();
+        let reloaded = store.get_remote(&rem.id).unwrap();
+        let ai_after = reloaded.buttons.iter().find(|b| b.id == non_pwr.id).unwrap();
+        assert_eq!(ai_after.require_state_key, "power");
+        assert_eq!(ai_after.require_state_value, "ON");
+
+        // Explicit top-level `power: "ON"` must win over stale `values.power: "OFF"`
+        let st = store
+            .sync_remote_state(
+                &rem.id,
+                &json!({
+                    "power": "ON",
+                    "values": { "power": "OFF", "ai": "ON" }
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(st.power, "ON");
+        assert_eq!(st.values.get("power").map(String::as_str), Some("ON"));
+        assert_eq!(st.values.get("ai").map(String::as_str), Some("ON"));
+    }
 }

@@ -445,6 +445,12 @@ export default function Remotes() {
       return;
     }
     const initialVals: Record<string, string> = { ...(activeRemote.state?.values || {}) };
+    delete initialVals.power;
+    if (activeRemote.ac_protocol === 'midea') {
+      delete initialVals.temp;
+      delete initialVals.mode;
+      delete initialVals.fan;
+    }
     for (const ind of getTrackedIndicators(activeRemote)) {
       if (initialVals[ind.key] === undefined) {
         initialVals[ind.key] = ind.value || ind.defaultValue || '';
@@ -463,11 +469,18 @@ export default function Remotes() {
     if (!activeRemote) {
       return;
     }
+    const cleanValues: Record<string, string> = { ...syncValues };
+    delete cleanValues.power;
+    if (activeRemote.ac_protocol === 'midea') {
+      delete cleanValues.temp;
+      delete cleanValues.mode;
+      delete cleanValues.fan;
+    }
     const res = await homeApi.syncRemoteState(activeRemote.id, {
       power: syncPower,
       mode: syncMode.trim(),
       button_id: syncBtnId,
-      values: syncValues,
+      values: cleanValues,
       ac: activeRemote.ac_protocol === 'midea' ? syncAc : undefined,
     });
     if (res.ok) {
@@ -822,7 +835,10 @@ export default function Remotes() {
               icon="pi pi-key"
               size="small"
               severity="warning"
-              onClick={() => navigate('/devices?setup=key')}
+              onClick={() => {
+                setFocusMode(false);
+                navigate('/devices?setup=key');
+              }}
             />
           </div>
         )}
