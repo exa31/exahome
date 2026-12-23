@@ -2,7 +2,7 @@ import { Button } from 'primereact/button';
 import { Dialog } from 'primereact/dialog';
 import { Toast } from 'primereact/toast';
 import { useEffect, useRef } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { usePwaInstall } from '@/hooks';
 import { useAuthStore, useHomeStore, useThemeStore } from '@/stores';
@@ -25,9 +25,11 @@ const NAV_ITEMS: NavItem[] = [
 export default function DashboardLayout() {
   const toastRef = useRef<Toast>(null);
   const navigate = useNavigate();
+  const location = useLocation();
   const { isDark, toggle } = useThemeStore();
   const { desktop, hasPin, secretName, requireSecret, logout, lockDesktop } = useAuthStore();
-  const { port, scanning, realtimeConnected, scanLan, fetchState, connectRealtime } = useHomeStore();
+  const { port, scanning, realtimeConnected, focusMode, setFocusMode, scanLan, fetchState, connectRealtime } =
+    useHomeStore();
   const { canShowInstall, showIosDialog, setShowIosDialog, triggerInstall } = usePwaInstall();
 
   useEffect(() => {
@@ -35,6 +37,12 @@ export default function DashboardLayout() {
     const unsubscribe = connectRealtime();
     return () => unsubscribe();
   }, [fetchState, connectRealtime]);
+
+  useEffect(() => {
+    if (focusMode && location.pathname !== '/') {
+      navigate('/', { replace: true });
+    }
+  }, [focusMode, location.pathname, navigate]);
 
   const handleScan = async () => {
     const res = await scanLan();
@@ -54,6 +62,96 @@ export default function DashboardLayout() {
     await logout();
     navigate('/unlock');
   };
+
+  if (focusMode) {
+    return (
+      <div className="min-h-dvh flex flex-col">
+        <Toast ref={toastRef} position="bottom-center" />
+
+        <header className="sticky top-0 z-30 exa-mobile-topbar flex items-center justify-between gap-2 px-3.5 pb-2.5 border-b border-slate-200/80 dark:border-slate-800/80">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img src="/logo.svg" alt="ExaHome" className="w-8 h-8 rounded-lg shrink-0" />
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold tracking-tight leading-tight">
+                Exa<span className="text-cyan-500 dark:text-cyan-400">Home</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] leading-tight text-slate-500 dark:text-slate-400">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    realtimeConnected ? 'bg-emerald-500' : 'bg-amber-400'
+                  }`}
+                />
+                <span className="exa-mono truncate">
+                  {realtimeConnected ? 'Live' : 'Sync'} • Focus
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {canShowInstall && (
+              <Button
+                icon="pi pi-download"
+                size="small"
+                text
+                aria-label="Install Aplikasi"
+                tooltip="Install App"
+                onClick={() => void triggerInstall()}
+                className="exa-touch-target text-cyan-500 dark:text-cyan-400"
+              />
+            )}
+            <Button
+              icon={isDark ? 'pi pi-sun' : 'pi pi-moon'}
+              size="small"
+              text
+              aria-label={isDark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
+              onClick={toggle}
+              className="exa-touch-target"
+            />
+            <Button
+              icon="pi pi-th-large"
+              label="Menu"
+              size="small"
+              outlined
+              aria-label="Keluar dari Mode Fokus"
+              onClick={() => setFocusMode(false)}
+              className="px-2.5 py-1.5 text-xs"
+            />
+          </div>
+        </header>
+
+        <main className="flex-1 p-3 sm:p-5 pb-8 max-w-xl w-full mx-auto">
+          <Outlet context={{ toastRef }} />
+        </main>
+
+        <Dialog
+          header="Install ExaHome di iPhone / iPad"
+          visible={showIosDialog}
+          onHide={() => setShowIosDialog(false)}
+          className="w-[min(92vw,24rem)]"
+          draggable={false}
+        >
+          <div className="flex flex-col gap-3 text-sm leading-relaxed">
+            <p className="text-slate-600 dark:text-slate-300">
+              Agar ExaHome bisa dibuka langsung seperti aplikasi tanpa bar browser Safari:
+            </p>
+            <ol className="list-decimal pl-5 flex flex-col gap-2 text-slate-700 dark:text-slate-200">
+              <li>
+                Tap ikon <strong>Bagikan (Share)</strong> di toolbar bawah Safari.
+              </li>
+              <li>
+                Pilih menu <strong>Tambah ke Layar Utama (Add to Home Screen)</strong>.
+              </li>
+              <li>
+                Tap <strong>Tambah</strong>, lalu buka <strong>ExaHome</strong> langsung dari layar utama HP.
+              </li>
+            </ol>
+            <Button label="Mengerti" onClick={() => setShowIosDialog(false)} className="w-full mt-1" />
+          </div>
+        </Dialog>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-dvh lg:h-dvh lg:overflow-hidden flex flex-col lg:flex-row">
@@ -134,6 +232,18 @@ export default function DashboardLayout() {
             className="w-full"
           />
 
+          <Button
+            label="Mode Fokus"
+            icon="pi pi-mobile"
+            size="small"
+            outlined
+            onClick={() => {
+              setFocusMode(true);
+              navigate('/');
+            }}
+            className="w-full"
+          />
+
           {!desktop && canShowInstall && (
             <Button
               label="Install App"
@@ -204,6 +314,18 @@ export default function DashboardLayout() {
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <Button
+              icon="pi pi-mobile"
+              size="small"
+              text
+              aria-label="Mode Fokus Remote Only"
+              tooltip="Mode Fokus"
+              onClick={() => {
+                setFocusMode(true);
+                navigate('/');
+              }}
+              className="exa-touch-target text-cyan-500 dark:text-cyan-400"
+            />
             {canShowInstall && (
               <Button
                 icon="pi pi-download"

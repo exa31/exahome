@@ -3,6 +3,26 @@ import { create } from 'zustand';
 import { homeApi, subscribeSse } from '@/api';
 import type { Device, HomeStatePayload, Remote, RemoteState, StateEventPayload, TemplateSummary } from '@/types';
 
+function detectInitialFocusMode(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const saved = window.localStorage.getItem('exahome-focus-mode');
+  if (saved === '1') {
+    return true;
+  }
+  if (saved === '0') {
+    return false;
+  }
+  const isTauri = '__TAURI_INTERNALS__' in window || window.location.protocol === 'tauri:';
+  if (isTauri) {
+    return false;
+  }
+  const mediaStandalone = window.matchMedia('(display-mode: standalone)').matches;
+  const navStandalone = (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return mediaStandalone || navStandalone;
+}
+
 interface HomeStoreState {
   loading: boolean;
   scanning: boolean;
@@ -15,12 +35,15 @@ interface HomeStoreState {
   bindHost: string;
   selectedRemoteId: string | null;
   editMode: boolean;
+  focusMode: boolean;
   autoScanned: boolean;
   fetchState: (preserveSelection?: boolean) => Promise<void>;
   applyStatePayload: (payload: HomeStatePayload, preserveSelection?: boolean) => void;
   connectRealtime: () => () => void;
   setSelectedRemoteId: (id: string | null) => void;
   setEditMode: (editing: boolean) => void;
+  setFocusMode: (on: boolean) => void;
+  toggleFocusMode: () => void;
   markAutoScanned: () => void;
   patchRemoteState: (remId: string, st: RemoteState) => void;
   scanLan: () => Promise<{ found: number; apps: number; error?: string }>;
@@ -38,6 +61,7 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
   bindHost: '0.0.0.0',
   selectedRemoteId: null,
   editMode: false,
+  focusMode: detectInitialFocusMode(),
   autoScanned: false,
 
   applyStatePayload: (payload, preserveSelection = true) => {
@@ -81,6 +105,16 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
 
   setSelectedRemoteId: (selectedRemoteId) => set({ selectedRemoteId }),
   setEditMode: (editMode) => set({ editMode }),
+  setFocusMode: (on) => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('exahome-focus-mode', on ? '1' : '0');
+    }
+    set(on ? { focusMode: true, editMode: false } : { focusMode: false });
+  },
+  toggleFocusMode: () => {
+    const next = !get().focusMode;
+    get().setFocusMode(next);
+  },
   markAutoScanned: () => set({ autoScanned: true }),
 
   patchRemoteState: (remId, st) =>

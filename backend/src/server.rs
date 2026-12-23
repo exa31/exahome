@@ -1370,6 +1370,19 @@ async fn api_press_button(
             Json(json!({ "ok": false, "error": "Tombol tidak ditemukan." })),
         );
     };
+    if let Err((label, expected, current)) = crate::store::evaluate_button_condition(&rem, &btn) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "blocked": true,
+                "error": format!(
+                    "Tombol '{}' dinonaktifkan: syarat {} = {} belum terpenuhi (saat ini: {}).",
+                    btn.label, label, expected, current
+                ),
+            })),
+        );
+    }
     let dev = state
         .store
         .get_device(&rem.device_id)
@@ -2228,5 +2241,179 @@ mod tests {
             sw_resp.headers().get("service-worker-allowed").unwrap(),
             "/"
         );
+    }
+
+    #[tokio::test]
+    async fn conditional_button_guard_blocks_when_off_and_updates_values_when_on() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        let (_, ctrl_sec) = db.create_secret("Ctrl", "control").unwrap();
+        store
+            .upsert_device(&json!({ "id": "dev1", "name": "IR", "ip": "127.0.0.1", "local_key": "0123456789abcdef" }))
+            .unwrap();
+        let rem = store.create_remote(&json!({ "name": "AC Guard", "template": "empty" })).unwrap();
+
+        // Power button with state_power explicitly empty (tests toggle bug fix)
+        let pwr = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "Power Custom",
+                    "kind": "ir",
+                    "state_type": "toggle",
+                    "state_key": "power",
+                    "state_label": "Power",
+                    "state_default": "OFF",
+                    "state_power": ""
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let suhu_up = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "Suhu +",
+                    "kind": "ir",
+                    "state_type": "step",
+                    "state_key": "temp",
+                    "state_label": "Suhu",
+                    "state_min": 17,
+                    "state_max": 30,
+                    "state_step": 1,
+                    "state_unit": "°C",
+                    "state_default": "25"
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let ai_btn = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "AI",
+                    "kind": "ir",
+                    "state_type": "toggle",
+                    "state_key": "ai",
+                    "state_label": "AI",
+                    "state_default": "OFF"
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let force_btn = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "Force Action",
+                    "kind": "ir",
+                    "require_state_always": true
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let custom_guard = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "AI Only",
+                    "kind": "ir",
+                    "require_state_key": "ai",
+                    "require_state_value": "ON"
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+
+        // Reload via import/export path (normalize_remote auto-populates power==ON for non-power buttons)
+        let exported = store.export_remotes();
+        store.import_remotes(&exported, true).unwrap();
+        let normalized_rem = store.snapshot().remotes.into_iter().next().unwrap();
+        let norm_suhu = normalized_rem.buttons.iter().find(|b| b.label == "Suhu +").unwrap().clone();
+        let norm_force = normalized_rem.buttons.iter().find(|b| b.label == "Force Action").unwrap().clone();
+        let norm_custom = normalized_rem.buttons.iter().find(|b| b.label == "AI Only").unwrap().clone();
+        assert_eq!(norm_suhu.require_state_key, "power");
+        assert_eq!(norm_suhu.require_state_value, "ON");
+        assert!(norm_force.require_state_always);
+        assert!(norm_force.require_state_key.is_empty());
+        assert_eq!(norm_custom.require_state_key, "ai");
+        assert_eq!(norm_custom.require_state_value, "ON");
+
+        // Separate ON / OFF buttons stay always clickable by default (Option A)
+        let sep_rem = store.create_remote(&json!({ "name": "LED OptA", "template": "led" })).unwrap();
+        let led_on = sep_rem.buttons.iter().find(|b| b.label == "ON").unwrap();
+        let led_off = sep_rem.buttons.iter().find(|b| b.label == "OFF").unwrap();
+        let led_warm = sep_rem.buttons.iter().find(|b| b.label == "Warm").unwrap();
+        assert!(led_on.require_state_key.is_empty());
+        assert!(led_off.require_state_key.is_empty());
+        assert_eq!(led_warm.require_state_key, "power");
+        assert_eq!(led_warm.require_state_value, "ON");
+
+        let state = AppState::new(store.clone(), db, "int_tok_guard".to_string(), None);
+        let router = build_router(state);
+
+        // 1. Power is OFF -> Suhu + blocked with 409 Conflict
+        let mut req_blocked = HttpRequest::builder()
+            .method("POST")
+            .uri(format!("/api/v1/remotes/{}/buttons/{}/press", normalized_rem.id, norm_suhu.id))
+            .header("authorization", format!("Bearer {ctrl_sec}"))
+            .body(Body::empty())
+            .unwrap();
+        req_blocked
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9001))));
+        let resp_blocked = router.clone().oneshot(req_blocked).await.unwrap();
+        assert_eq!(resp_blocked.status(), StatusCode::CONFLICT);
+        let body_bytes = axum::body::to_bytes(resp_blocked.into_body(), 4096).await.unwrap();
+        let body_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(body_json["blocked"], true);
+        assert!(store.get_remote(&normalized_rem.id).unwrap().state.values.get("temp").is_none());
+
+        // 2. Force button (require_state_always=true) passes guard even when Power is OFF
+        assert!(crate::store::evaluate_button_condition(
+            &store.get_remote(&normalized_rem.id).unwrap(),
+            &norm_force
+        )
+        .is_ok());
+
+        // 3. Pressing Power toggles OFF -> ON even when state_power == ""
+        let norm_pwr = normalized_rem.buttons.iter().find(|b| b.label == "Power Custom").unwrap().clone();
+        let st_on = store.record_remote_press(&normalized_rem.id, &norm_pwr.id).unwrap().unwrap();
+        assert_eq!(st_on.power, "ON");
+        assert_eq!(st_on.values.get("power").map(String::as_str), Some("ON"));
+
+        // 4. With Power ON: Suhu + passes guard & updates values["temp"] and state.mode
+        let st_temp = store.record_remote_press(&normalized_rem.id, &norm_suhu.id).unwrap().unwrap();
+        assert_eq!(st_temp.values.get("temp").map(String::as_str), Some("26"));
+        assert_eq!(st_temp.mode, "26°C");
+
+        // 5. Custom guard (ai == ON) blocks while ai == OFF, then passes after AI toggles ON
+        assert!(crate::store::evaluate_button_condition(
+            &store.get_remote(&normalized_rem.id).unwrap(),
+            &norm_custom
+        )
+        .is_err());
+        let norm_ai = normalized_rem.buttons.iter().find(|b| b.label == "AI").unwrap().clone();
+        let st_ai = store.record_remote_press(&normalized_rem.id, &norm_ai.id).unwrap().unwrap();
+        assert_eq!(st_ai.values.get("ai").map(String::as_str), Some("ON"));
+        assert!(crate::store::evaluate_button_condition(
+            &store.get_remote(&normalized_rem.id).unwrap(),
+            &norm_custom
+        )
+        .is_ok());
+
+        // 6. Toggle Power ON -> OFF again cleanly
+        let st_off = store.record_remote_press(&normalized_rem.id, &norm_pwr.id).unwrap().unwrap();
+        assert_eq!(st_off.power, "OFF");
+        assert_eq!(st_off.values.get("power").map(String::as_str), Some("OFF"));
+
+        // silence unused warnings for initial button IDs
+        let _ = (pwr.id, suhu_up.id, ai_btn.id, force_btn.id, custom_guard.id);
     }
 }

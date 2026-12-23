@@ -445,6 +445,118 @@ export function colorDotHex(value: string): string | null {
   return map[v] || null;
 }
 
+export function resolveRemoteStateValue(rem: Remote, key: string): string {
+  const norm = key.trim().toLowerCase();
+  if (!norm) {
+    return '';
+  }
+  const vals = rem.state?.values || {};
+  if (norm === 'power') {
+    if (rem.state?.power) {
+      return rem.state.power.toUpperCase();
+    }
+    if (vals.power?.trim()) {
+      return vals.power.trim().toUpperCase();
+    }
+    const pwrBtn = rem.buttons.find((b) => (b.state_key || '').toLowerCase() === 'power' && b.state_default);
+    return (pwrBtn?.state_default || 'OFF').toUpperCase();
+  }
+  const entry = Object.entries(vals).find(([k, v]) => k.toLowerCase() === norm && v.trim() !== '');
+  if (entry) {
+    return entry[1].trim();
+  }
+  if (norm === 'temp' && rem.ac_protocol === 'midea' && rem.state?.ac?.temp) {
+    return String(rem.state.ac.temp);
+  }
+  const owner = rem.buttons.find((b) => (b.state_key || '').toLowerCase() === norm && b.state_default);
+  return owner?.state_default?.trim() || 'OFF';
+}
+
+export function resolveRemoteStateLabel(rem: Remote, key: string): string {
+  const norm = key.trim().toLowerCase();
+  if (norm === 'power') {
+    return 'Power';
+  }
+  const owner = rem.buttons.find((b) => (b.state_key || '').toLowerCase() === norm);
+  return owner?.state_label?.trim() || owner?.label?.trim() || key;
+}
+
+export function isPowerButton(b: RemoteButton): boolean {
+  return (
+    (b.state_key || '').toLowerCase() === 'power' ||
+    b.state_power === 'ON' ||
+    b.state_power === 'OFF' ||
+    b.state_power === 'TOGGLE'
+  );
+}
+
+export function getRemoteStateKeys(rem: Remote): Array<{ key: string; label: string; options: string[] }> {
+  const map = new Map<string, { key: string; label: string; options: string[] }>();
+  if (rem.buttons.some(isPowerButton)) {
+    map.set('power', { key: 'power', label: 'Power', options: ['ON', 'OFF'] });
+  }
+  for (const b of rem.buttons) {
+    const k = (b.state_key || '').trim();
+    if (!k || (b.state_type || 'none') === 'none') {
+      continue;
+    }
+    const existing = map.get(k);
+    const baseOpts =
+      b.state_type === 'toggle'
+        ? ['ON', 'OFF']
+        : b.state_type === 'cycle'
+          ? [...(b.state_options || [])]
+          : b.state_type === 'value' && b.state_value
+            ? [b.state_value]
+            : [];
+    if (!existing) {
+      map.set(k, {
+        key: k,
+        label: b.state_label || b.label || k,
+        options: baseOpts,
+      });
+    } else {
+      for (const opt of baseOpts) {
+        if (!existing.options.includes(opt)) {
+          existing.options.push(opt);
+        }
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
+export interface ButtonDisabledInfo {
+  disabled: boolean;
+  reason: string;
+  badgeText: string;
+  keyLabel: string;
+  expected: string;
+  current: string;
+}
+
+export function getButtonDisabledReason(rem: Remote, b: RemoteButton): ButtonDisabledInfo {
+  const reqKey = (b.require_state_key || '').trim();
+  if (b.require_state_always || !reqKey) {
+    return { disabled: false, reason: '', badgeText: '', keyLabel: '', expected: '', current: '' };
+  }
+  const expected = (b.require_state_value || 'ON').trim();
+  const current = resolveRemoteStateValue(rem, reqKey);
+  const keyLabel = resolveRemoteStateLabel(rem, reqKey);
+  const matched = current.toLowerCase() === expected.toLowerCase();
+  if (matched) {
+    return { disabled: false, reason: '', badgeText: '', keyLabel, expected, current };
+  }
+  return {
+    disabled: true,
+    keyLabel,
+    expected,
+    current,
+    badgeText: `🔒 ${keyLabel} ${expected}`,
+    reason: `Butuh ${keyLabel} = ${expected} (saat ini: ${current})`,
+  };
+}
+
 export function reorderArray<T>(list: T[], fromIdx: number, toIdx: number): T[] {
   const copy = [...list];
   if (fromIdx < 0 || toIdx < 0 || fromIdx >= copy.length || toIdx >= copy.length || fromIdx === toIdx) {

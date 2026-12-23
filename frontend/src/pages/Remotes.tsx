@@ -29,8 +29,11 @@ import {
   BUTTON_STATE_PRESETS,
   colorDotHex,
   getButtonBadgeValue,
+  getButtonDisabledReason,
   getRemoteLayout,
+  getRemoteStateKeys,
   getTrackedIndicators,
+  isPowerButton,
   reorderArray,
 } from '@/utils';
 
@@ -78,9 +81,11 @@ export default function Remotes() {
     templates,
     selectedRemoteId,
     editMode,
+    focusMode,
     autoScanned,
     setSelectedRemoteId,
     setEditMode,
+    setFocusMode,
     markAutoScanned,
     scanLan,
     fetchState,
@@ -127,6 +132,9 @@ export default function Remotes() {
   const [btnStateUnit, setBtnStateUnit] = useState('');
   const [btnSpan, setBtnSpan] = useState(1);
   const [btnPresetKey, setBtnPresetKey] = useState('');
+  const [btnGuardMode, setBtnGuardMode] = useState<'auto' | 'always' | 'custom'>('auto');
+  const [btnReqKey, setBtnReqKey] = useState('power');
+  const [btnReqVal, setBtnReqVal] = useState('ON');
 
   const [showSyncDlg, setShowSyncDlg] = useState(false);
   const [syncPower, setSyncPower] = useState('');
@@ -204,6 +212,13 @@ export default function Remotes() {
     if (editMode && (btn.kind === 'ir' || btn.kind === 'rf') && !btn.code) {
       openLearn(btn);
       return;
+    }
+    if (!editMode) {
+      const guard = getButtonDisabledReason(activeRemote, btn);
+      if (guard.disabled) {
+        notify('warn', `${btn.label} dinonaktifkan`, guard.reason);
+        return;
+      }
     }
     setFiringBtnId(btn.id);
     const res = await homeApi.pressButton(activeRemote.id, btn.id);
@@ -325,6 +340,23 @@ export default function Remotes() {
     setBtnStateUnit(btn?.state_unit || '');
     setBtnSpan(btn?.span === 2 ? 2 : 1);
     setBtnPresetKey('');
+    if (btn?.require_state_always) {
+      setBtnGuardMode('always');
+      setBtnReqKey('power');
+      setBtnReqVal('ON');
+    } else if (btn?.require_state_key) {
+      if (btn.require_state_key === 'power' && (btn.require_state_value || 'ON').toUpperCase() === 'ON' && !isPowerButton(btn)) {
+        setBtnGuardMode('auto');
+      } else {
+        setBtnGuardMode('custom');
+      }
+      setBtnReqKey(btn.require_state_key);
+      setBtnReqVal(btn.require_state_value || 'ON');
+    } else {
+      setBtnGuardMode(btn && isPowerButton(btn) ? 'always' : 'auto');
+      setBtnReqKey('power');
+      setBtnReqVal('ON');
+    }
     setShowBtnDlg(true);
   };
 
@@ -381,6 +413,9 @@ export default function Remotes() {
       state_step: btnStateStep,
       state_unit: btnStateUnit.trim(),
       span: btnSpan,
+      require_state_always: btnGuardMode === 'always',
+      require_state_key: btnGuardMode === 'custom' ? btnReqKey.trim() : btnGuardMode === 'auto' ? '' : '',
+      require_state_value: btnGuardMode === 'custom' ? btnReqVal.trim() || 'ON' : '',
     };
     const res = editingBtn
       ? await homeApi.updateButton(activeRemote.id, editingBtn.id, payload)
@@ -661,8 +696,44 @@ export default function Remotes() {
   }
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-[290px_1fr] gap-5 items-start">
-      {/* Remote list column */}
+    <div className={focusMode ? 'flex flex-col gap-4' : 'grid grid-cols-1 xl:grid-cols-[290px_1fr] gap-5 items-start'}>
+      {/* Focus Mode Remote Switcher Pills */}
+      {focusMode && remotes.length > 0 && (
+        <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+          {remotes.map((rem) => {
+            const active = rem.id === selectedRemoteId;
+            return (
+              <button
+                key={rem.id}
+                type="button"
+                onClick={() => setSelectedRemoteId(rem.id)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                  active
+                    ? 'border-cyan-500/70 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 exa-glow-cyan'
+                    : 'exa-card text-slate-600 dark:text-slate-300 hover:border-cyan-500/40'
+                }`}
+              >
+                <span className="text-base leading-none">{rem.icon || '🎛️'}</span>
+                <span>{rem.name}</span>
+                {rem.state?.power && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold ${
+                      rem.state.power === 'ON'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-slate-400/25 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {rem.state.power}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Remote list column (hidden in Focus Mode) */}
+      {!focusMode && (
       <section className="exa-card p-4 flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -729,6 +800,7 @@ export default function Remotes() {
           />
         </div>
       </section>
+      )}
 
       {/* Main remote canvas */}
       <section className="flex flex-col gap-5 min-w-0">
@@ -765,47 +837,59 @@ export default function Remotes() {
             <Button label="Buat Remote Pertama" icon="pi pi-plus" onClick={() => openRemoteModal(null)} />
           </div>
         ) : (
-          <div className="exa-card p-5 md:p-6 flex flex-col gap-5">
+          <div className={`exa-card flex flex-col ${focusMode ? 'p-4 gap-4' : 'p-5 md:p-6 gap-5'}`}>
             {/* Remote Header */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-2xl exa-card-soft flex items-center justify-center text-2xl">
+              <div className="flex items-center gap-3">
+                <div className={`${focusMode ? 'w-10 h-10 text-xl' : 'w-12 h-12 text-2xl'} rounded-2xl exa-card-soft flex items-center justify-center shrink-0`}>
                   {activeRemote.icon || '🎛️'}
                 </div>
-                <div>
-                  <h1 className="text-xl font-extrabold tracking-tight">{activeRemote.name}</h1>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {targetDevice
-                      ? `${targetDevice.name} (${targetDevice.ip})`
-                      : 'Belum terhubung ke perangkat Tuya'}
-                  </p>
+                <div className="min-w-0">
+                  <h1 className={`${focusMode ? 'text-lg' : 'text-xl'} font-extrabold tracking-tight truncate`}>{activeRemote.name}</h1>
+                  {!focusMode && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {targetDevice
+                        ? `${targetDevice.name} (${targetDevice.ip})`
+                        : 'Belum terhubung ke perangkat Tuya'}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex p-1 rounded-xl exa-card-soft">
-                  <button
-                    type="button"
-                    onClick={() => setEditMode(false)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                      !editMode ? 'bg-cyan-500 text-slate-950' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    Mode Pakai
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditMode(true)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                      editMode ? 'bg-cyan-500 text-slate-950' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    Atur &amp; Rekam
-                  </button>
+              {!focusMode && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex p-1 rounded-xl exa-card-soft">
+                    <button
+                      type="button"
+                      onClick={() => setEditMode(false)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
+                        !editMode ? 'bg-cyan-500 text-slate-950' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Mode Pakai
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditMode(true)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
+                        editMode ? 'bg-cyan-500 text-slate-950' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Atur &amp; Rekam
+                    </button>
+                  </div>
+                  <Button
+                    label="Fokus"
+                    icon="pi pi-mobile"
+                    size="small"
+                    outlined
+                    tooltip="Mode Fokus Remote Only"
+                    onClick={() => setFocusMode(true)}
+                  />
+                  <Button icon="pi pi-cog" size="small" outlined tooltip="Atur Remote" onClick={() => openRemoteModal(activeRemote)} />
+                  <Button icon="pi pi-trash" size="small" severity="danger" text tooltip="Hapus Remote" onClick={deleteRemote} />
                 </div>
-                <Button icon="pi pi-cog" size="small" outlined tooltip="Atur Remote" onClick={() => openRemoteModal(activeRemote)} />
-                <Button icon="pi pi-trash" size="small" severity="danger" text tooltip="Hapus Remote" onClick={deleteRemote} />
-              </div>
+              )}
             </div>
 
             {/* Modular Drag & Drop Layout Containers */}
@@ -823,7 +907,7 @@ export default function Remotes() {
                 if (sec === 'ac' && activeRemote.ac_protocol !== 'midea') {
                   return null;
                 }
-                if (sec === 'history' && !(activeRemote.state?.history || []).length) {
+                if (sec === 'history' && (focusMode || !(activeRemote.state?.history || []).length)) {
                   return null;
                 }
 
@@ -1030,6 +1114,8 @@ export default function Remotes() {
                         const isReady = isSignal ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0;
                         const isLast = Boolean(activeRemote.state?.last_button_id && b.id === activeRemote.state.last_button_id);
                         const badge = getButtonBadgeValue(activeRemote, b);
+                        const guard = getButtonDisabledReason(activeRemote, b);
+                        const isBlocked = !editMode && guard.disabled;
                         const spanClass = b.span === 2 ? 'col-span-2' : '';
                         return (
                           <div
@@ -1050,11 +1136,24 @@ export default function Remotes() {
                           >
                             <button
                               type="button"
+                              disabled={isBlocked}
+                              title={isBlocked ? guard.reason : undefined}
                               onClick={() => handlePress(b)}
-                              className={`relative rounded-2xl border p-3.5 min-h-[92px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-95 ${COLOR_STYLES[b.color || 'default']} ${
+                              className={`relative rounded-2xl border p-3.5 ${focusMode ? 'min-h-[96px]' : 'min-h-[92px]'} flex flex-col items-center justify-center gap-1 transition-all ${COLOR_STYLES[b.color || 'default']} ${
                                 !isReady ? 'border-dashed opacity-75' : ''
-                              } ${isLast ? 'ring-2 ring-cyan-400' : ''} ${firingBtnId === b.id ? 'scale-95 ring-2 ring-emerald-400' : ''} ${badge?.active ? 'shadow-[0_0_0_1px_rgba(16,185,129,0.55)]' : ''}`}
+                              } ${isBlocked ? 'opacity-45 grayscale-[30%] cursor-not-allowed' : 'cursor-pointer active:scale-95'} ${!isBlocked && isLast ? 'ring-2 ring-cyan-400' : ''} ${firingBtnId === b.id ? 'scale-95 ring-2 ring-emerald-400' : ''} ${!isBlocked && badge?.active ? 'shadow-[0_0_0_1px_rgba(16,185,129,0.55)]' : ''}`}
                             >
+                              {isBlocked ? (
+                                <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold bg-slate-900/75 text-amber-300 border border-amber-400/35">
+                                  {guard.badgeText}
+                                </span>
+                              ) : (
+                                editMode && !b.require_state_always && b.require_state_key && (
+                                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                                    if {b.require_state_key}={b.require_state_value || 'ON'}
+                                  </span>
+                                )
+                              )}
                               {badge && (
                                 <span
                                   className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase ${
@@ -1438,6 +1537,74 @@ export default function Remotes() {
                 <InputText value={btnStateMode} onChange={(e) => setBtnStateMode(e.target.value)} placeholder="Speed 2 / 24°C" />
               </div>
             </div>
+
+            <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 flex flex-col gap-2.5">
+              <p className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Kondisi Aktif Tombol (Disable jika tidak cocok)
+              </p>
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">Mode Guard</label>
+                <Dropdown
+                  value={btnGuardMode}
+                  options={[
+                    { label: 'Ikut Power = ON (Default non-power)', value: 'auto' },
+                    { label: 'Selalu Aktif (Tanpa Syarat)', value: 'always' },
+                    { label: 'Kondisi Khusus (If State == Nilai)', value: 'custom' },
+                  ]}
+                  onChange={(e) => setBtnGuardMode(e.value)}
+                />
+              </div>
+              {btnGuardMode === 'custom' && activeRemote && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs font-bold">State Key Syarat</label>
+                    <Dropdown
+                      value={btnReqKey}
+                      editable
+                      options={getRemoteStateKeys(activeRemote).map((k) => ({
+                        label: `${k.label} (${k.key})`,
+                        value: k.key,
+                      }))}
+                      onChange={(e) => setBtnReqKey(String(e.value || ''))}
+                      placeholder="power / ai / led"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs font-bold">Harus Bernilai</label>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setBtnReqVal('ON')}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                          btnReqVal.toUpperCase() === 'ON'
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                            : 'border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        ON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBtnReqVal('OFF')}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                          btnReqVal.toUpperCase() === 'OFF'
+                            ? 'bg-rose-500 text-white border-rose-400'
+                            : 'border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        OFF
+                      </button>
+                      <InputText
+                        value={btnReqVal}
+                        onChange={(e) => setBtnReqVal(e.target.value)}
+                        placeholder="ON / OFF / Cool"
+                        className="flex-1 min-w-0 exa-mono text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" label="Batal" text onClick={() => setShowBtnDlg(false)} />
@@ -1526,6 +1693,51 @@ export default function Remotes() {
                           onChange={(e) =>
                             setSyncValues({ ...syncValues, [ind.key]: e.value ? 'ON' : 'OFF' })
                           }
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+                if (ind.type === 'step') {
+                  const num = Number.parseInt(cur || ind.defaultValue || String(ind.min), 10);
+                  const safeNum = Number.isNaN(num) ? ind.min : num;
+                  const stepSize = Math.abs(ind.step || 1);
+                  const dec = () =>
+                    setSyncValues({
+                      ...syncValues,
+                      [ind.key]: String(Math.max(ind.min, safeNum - stepSize)),
+                    });
+                  const inc = () =>
+                    setSyncValues({
+                      ...syncValues,
+                      [ind.key]: String(Math.min(ind.max, safeNum + stepSize)),
+                    });
+                  return (
+                    <div key={ind.key} className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold">
+                        {ind.icon ? `${ind.icon} ` : ''}
+                        {ind.label}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          icon="pi pi-minus"
+                          size="small"
+                          outlined
+                          onClick={dec}
+                          aria-label={`Kurangi ${ind.label}`}
+                        />
+                        <span className="exa-mono text-xs font-bold min-w-[3.5rem] text-center">
+                          {safeNum}
+                          {ind.unit || ''}
+                        </span>
+                        <Button
+                          type="button"
+                          icon="pi pi-plus"
+                          size="small"
+                          outlined
+                          onClick={inc}
+                          aria-label={`Tambah ${ind.label}`}
                         />
                       </div>
                     </div>

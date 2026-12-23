@@ -165,6 +165,12 @@ pub struct Button {
     #[serde(default = "default_span")]
     pub span: u8,
     #[serde(default)]
+    pub require_state_key: String,
+    #[serde(default)]
+    pub require_state_value: String,
+    #[serde(default)]
+    pub require_state_always: bool,
+    #[serde(default)]
     pub notes: String,
 }
 
@@ -471,6 +477,14 @@ fn normalize_button(mut b: Button) -> Button {
         _ => String::new(),
     };
     b.span = b.span.clamp(1, 2);
+    b.require_state_key = slugify_key(&b.require_state_key);
+    b.require_state_value = b.require_state_value.trim().to_string();
+    if b.require_state_always {
+        b.require_state_key.clear();
+        b.require_state_value.clear();
+    } else if !b.require_state_key.is_empty() && b.require_state_value.is_empty() {
+        b.require_state_value = "ON".to_string();
+    }
     b.state_type = b.state_type.trim().to_ascii_lowercase();
     if b.state_type.is_empty() {
         infer_button_state_defaults(&mut b);
@@ -547,6 +561,96 @@ fn sanitize_layout(raw: Vec<String>) -> Vec<String> {
     out
 }
 
+pub fn is_power_button(b: &Button) -> bool {
+    b.state_key.eq_ignore_ascii_case("power")
+        || matches!(b.state_power.as_str(), "ON" | "OFF" | "TOGGLE")
+}
+
+pub fn resolve_state_value(rem: &Remote, key: &str) -> String {
+    if key.eq_ignore_ascii_case("power") {
+        if !rem.state.power.trim().is_empty() {
+            return rem.state.power.trim().to_ascii_uppercase();
+        }
+        if let Some(v) = rem.state.values.get("power").filter(|s| !s.trim().is_empty()) {
+            return v.trim().to_ascii_uppercase();
+        }
+        if let Some(def) = rem
+            .buttons
+            .iter()
+            .find(|b| b.state_key.eq_ignore_ascii_case("power") && !b.state_default.trim().is_empty())
+            .map(|b| b.state_default.trim().to_ascii_uppercase())
+        {
+            return def;
+        }
+        return "OFF".to_string();
+    }
+
+    if let Some(v) = rem
+        .state
+        .values
+        .iter()
+        .find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.trim().is_empty())
+        .map(|(_, v)| v.trim().to_string())
+    {
+        return v;
+    }
+    if key.eq_ignore_ascii_case("temp") && rem.ac_protocol == "midea" {
+        if let Some(ac) = &rem.state.ac {
+            return ac.temp.to_string();
+        }
+    }
+    if let Some(def) = rem
+        .buttons
+        .iter()
+        .find(|b| b.state_key.eq_ignore_ascii_case(key) && !b.state_default.trim().is_empty())
+        .map(|b| b.state_default.trim().to_string())
+    {
+        return def;
+    }
+    "OFF".to_string()
+}
+
+pub fn resolve_state_label(rem: &Remote, key: &str) -> String {
+    if key.eq_ignore_ascii_case("power") {
+        return "Power".to_string();
+    }
+    if let Some(b) = rem
+        .buttons
+        .iter()
+        .find(|b| b.state_key.eq_ignore_ascii_case(key))
+    {
+        if !b.state_label.trim().is_empty() {
+            return b.state_label.trim().to_string();
+        }
+        if !b.label.trim().is_empty() {
+            return b.label.trim().to_string();
+        }
+    }
+    key.to_string()
+}
+
+pub fn evaluate_button_condition(rem: &Remote, btn: &Button) -> Result<(), (String, String, String)> {
+    if btn.require_state_always || btn.require_state_key.trim().is_empty() {
+        return Ok(());
+    }
+    let key = btn.require_state_key.trim();
+    let expected = if btn.require_state_value.trim().is_empty() {
+        "ON"
+    } else {
+        btn.require_state_value.trim()
+    };
+    let current = resolve_state_value(rem, key);
+    if current.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err((
+            resolve_state_label(rem, key),
+            expected.to_string(),
+            current,
+        ))
+    }
+}
+
 fn normalize_remote(mut r: Remote) -> Remote {
     r.columns = r.columns.clamp(1, 6);
     let acp = r.ac_protocol.trim().to_ascii_lowercase();
@@ -556,6 +660,15 @@ fn normalize_remote(mut r: Remote) -> Remote {
         String::new()
     };
     r.buttons = r.buttons.into_iter().map(normalize_button).collect();
+    let has_power = r.buttons.iter().any(is_power_button);
+    if has_power {
+        for b in &mut r.buttons {
+            if !is_power_button(b) && !b.require_state_always && b.require_state_key.is_empty() {
+                b.require_state_key = "power".to_string();
+                b.require_state_value = "ON".to_string();
+            }
+        }
+    }
     r.layout = sanitize_layout(r.layout);
     r.state.power = match r.state.power.trim().to_ascii_uppercase().as_str() {
         "ON" => "ON".to_string(),
@@ -596,6 +709,9 @@ fn mk_btn(label: &str, icon: &str, color: &str, kind: &str, sp: &str, sm: &str) 
         state_step: 0,
         state_unit: String::new(),
         span: 1,
+        require_state_key: String::new(),
+        require_state_value: String::new(),
+        require_state_always: false,
         notes: String::new(),
     }
 }
@@ -1204,6 +1320,18 @@ impl Store {
                     .map(str::to_string)
             });
 
+        let rem_has_power = rem.buttons.iter().any(is_power_button);
+        let apply_auto_guard = |b: &mut Button, has_power: bool| {
+            if has_power
+                && !is_power_button(b)
+                && !b.require_state_always
+                && b.require_state_key.is_empty()
+            {
+                b.require_state_key = "power".to_string();
+                b.require_state_value = "ON".to_string();
+            }
+        };
+
         let saved = if let Some(tid) = target_id.clone() {
             if let Some(existing) = rem.buttons.iter_mut().find(|b| b.id == tid) {
                 let mut merged = serde_json::to_value(&*existing).unwrap_or_else(|_| json!({}));
@@ -1215,9 +1343,11 @@ impl Store {
                     }
                     base.insert("id".to_string(), Value::String(tid));
                 }
-                let updated = normalize_button(
+                let mut updated = normalize_button(
                     serde_json::from_value(merged).map_err(|e| format!("Tombol tidak valid: {e}"))?,
                 );
+                let has_power = rem_has_power || is_power_button(&updated);
+                apply_auto_guard(&mut updated, has_power);
                 *existing = updated.clone();
                 updated
             } else {
@@ -1225,17 +1355,19 @@ impl Store {
                 if let Some(m) = obj.as_object_mut() {
                     m.insert("id".to_string(), Value::String(tid));
                 }
-                let created = normalize_button(
+                let mut created = normalize_button(
                     serde_json::from_value(obj).map_err(|e| format!("Tombol tidak valid: {e}"))?,
                 );
+                apply_auto_guard(&mut created, rem_has_power);
                 rem.buttons.push(created.clone());
                 created
             }
         } else {
-            let created = normalize_button(
+            let mut created = normalize_button(
                 serde_json::from_value(payload.clone())
                     .map_err(|e| format!("Tombol tidak valid: {e}"))?,
             );
+            apply_auto_guard(&mut created, rem_has_power);
             rem.buttons.push(created.clone());
             created
         };
@@ -1274,6 +1406,7 @@ impl Store {
         rem.state.last_button_id = btn.id.clone();
         rem.state.last_label = btn.label.clone();
         rem.state.last_icon = btn.icon.clone();
+        let power_already_updated = matches!(btn.state_power.as_str(), "ON" | "OFF" | "TOGGLE");
         match btn.state_power.as_str() {
             "ON" => {
                 rem.state.power = "ON".to_string();
@@ -1304,14 +1437,14 @@ impl Store {
             let next_val = match btn.state_type.as_str() {
                 "toggle" => {
                     if btn.state_key == "power" {
-                        if rem.state.power.is_empty() {
-                            if cur.eq_ignore_ascii_case("ON") {
-                                "OFF".to_string()
-                            } else {
-                                "ON".to_string()
-                            }
-                        } else {
+                        if power_already_updated && !rem.state.power.is_empty() {
                             rem.state.power.clone()
+                        } else if rem.state.power.eq_ignore_ascii_case("ON")
+                            || (rem.state.power.is_empty() && cur.eq_ignore_ascii_case("ON"))
+                        {
+                            "OFF".to_string()
+                        } else {
+                            "ON".to_string()
                         }
                     } else if cur.eq_ignore_ascii_case("ON") {
                         "OFF".to_string()
@@ -1377,8 +1510,13 @@ impl Store {
             let unit_suffix = if btn.state_unit.is_empty() {
                 String::new()
             } else {
-                format!("{}", btn.state_unit)
+                btn.state_unit.to_string()
             };
+            if btn.state_mode.is_empty()
+                && matches!(btn.state_key.as_str(), "temp" | "mode")
+            {
+                rem.state.mode = format!("{next_val}{unit_suffix}");
+            }
             derived_label = Some(format!("{}: {next_val}{unit_suffix}", btn.state_label));
         }
         rem.state.updated_at = now.clone();

@@ -48,6 +48,9 @@ export interface RemoteButton {
   state_step?: number;
   state_unit?: string;
   span?: number;
+  require_state_key?: string;
+  require_state_value?: string;
+  require_state_always?: boolean;
   notes: string;
 }
 
