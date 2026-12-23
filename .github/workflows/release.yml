@@ -128,12 +128,12 @@ jobs:
           path: artifacts
           merge-multiple: true
       - name: List downloaded release artifacts
-        run: ls -la artifacts
+        run: find artifacts -type f | sort
       - name: Attach artifacts to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
-          files: artifacts/*
+          files: artifacts/**/*
           generate_release_notes: true
       - name: Warn if any platform build did not succeed
         if: needs.build-linux-server.result != 'success' || needs.build-windows.result != 'success' || needs.build-macos.result != 'success'
