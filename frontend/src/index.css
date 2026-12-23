@@ -408,3 +408,44 @@
 .p-toast {
   z-index: 9999 !important;
 }
+
+/* Mobile PWA App Shell & Safe-Area Support */
+.exa-mobile-topbar {
+  background-color: color-mix(in srgb, var(--exa-surface) 88%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  padding-top: max(0.6rem, env(safe-area-inset-top, 0px));
+  padding-left: max(0.875rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.875rem, env(safe-area-inset-right, 0px));
+}
+
+.exa-mobile-bottombar {
+  background-color: color-mix(in srgb, var(--exa-surface) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  padding-top: 0.4rem;
+  padding-bottom: max(0.45rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+@media (max-width: 1023px) {
+  html {
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .p-toast.p-toast-bottom-right {
+    bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)) !important;
+    right: 0.75rem !important;
+    left: 0.75rem !important;
+    width: auto !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .exa-touch-target,
+  .exa-mobile-topbar .p-button.p-button-icon-only {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

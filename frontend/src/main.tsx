@@ -47,3 +47,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </PrimeReactProvider>
   </React.StrictMode>,
 );
+
+const isTauriEnv =
+  '__TAURI_INTERNALS__' in window || window.location.protocol === 'tauri:';
+
+if ('serviceWorker' in navigator && !isTauriEnv) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // Ignore SW registration failure on insecure HTTP LAN origins
+    });
+  });
+}

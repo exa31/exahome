@@ -1540,6 +1540,70 @@ async fn api_logs_stream(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+fn build_static_response(rel: &str, bytes: Vec<u8>) -> Response {
+    if rel == "manifest.webmanifest" {
+        return (
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/manifest+json; charset=utf-8".to_string(),
+                ),
+                (header::CACHE_CONTROL, "no-cache".to_string()),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+
+    if rel == "sw.js" {
+        return (
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/javascript; charset=utf-8".to_string(),
+                ),
+                (
+                    header::CACHE_CONTROL,
+                    "no-cache, no-store, must-revalidate".to_string(),
+                ),
+                (
+                    HeaderName::from_static("service-worker-allowed"),
+                    "/".to_string(),
+                ),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+
+    if rel == "index.html" {
+        return (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                (header::CACHE_CONTROL, "no-cache".to_string()),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+
+    let mime = mime_guess::from_path(rel).first_or_octet_stream();
+    let cache_control = if rel.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=86400"
+    };
+
+    (
+        [
+            (header::CONTENT_TYPE, mime.as_ref().to_string()),
+            (header::CACHE_CONTROL, cache_control.to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 async fn serve_spa(State(state): State<AppState>, req: Request) -> Response {
     let raw_path = req.uri().path().trim_start_matches('/');
     let rel = if raw_path.is_empty() {
@@ -1562,14 +1626,13 @@ async fn serve_spa(State(state): State<AppState>, req: Request) -> Response {
         let candidate = dir.join(rel);
         if candidate.is_file() {
             if let Ok(bytes) = std::fs::read(&candidate) {
-                let mime = mime_guess::from_path(&candidate).first_or_octet_stream();
-                return ([(header::CONTENT_TYPE, mime.as_ref().to_string())], bytes).into_response();
+                return build_static_response(rel, bytes);
             }
         }
         let fallback = dir.join("index.html");
         if fallback.is_file() {
             if let Ok(bytes) = std::fs::read(&fallback) {
-                return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], bytes).into_response();
+                return build_static_response("index.html", bytes);
             }
         }
     }
@@ -1578,19 +1641,10 @@ async fn serve_spa(State(state): State<AppState>, req: Request) -> Response {
     #[cfg(feature = "embed-ui")]
     {
         if let Some(file) = EmbeddedUi::get(rel) {
-            let mime = mime_guess::from_path(rel).first_or_octet_stream();
-            return (
-                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
-                file.data.into_owned(),
-            )
-                .into_response();
+            return build_static_response(rel, file.data.into_owned());
         }
         if let Some(index) = EmbeddedUi::get("index.html") {
-            return (
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                index.data.into_owned(),
-            )
-                .into_response();
+            return build_static_response("index.html", index.data.into_owned());
         }
     }
 
@@ -2116,5 +2170,63 @@ mod tests {
         assert!(txt1.contains("\"ai\":\"ON\""));
         assert!(txt2.contains("\"event\":\"remote_state\""));
         assert!(txt2.contains("\"temp\":23"));
+    }
+
+    #[tokio::test]
+    async fn pwa_manifest_and_service_worker_headers() {
+        let dir = TempDir::new().unwrap();
+        let static_dir = dir.path().join("dist");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(static_dir.join("manifest.webmanifest"), r#"{"name":"ExaHome"}"#).unwrap();
+        std::fs::write(static_dir.join("sw.js"), "self.addEventListener('fetch', () => {});").unwrap();
+        std::fs::write(static_dir.join("index.html"), "<!doctype html>").unwrap();
+
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        let state = AppState::new(store, db, "int_tok_pwa".to_string(), Some(static_dir));
+        let router = build_router(state);
+
+        let manifest_resp = router
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/manifest.webmanifest")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(manifest_resp.status(), StatusCode::OK);
+        assert_eq!(
+            manifest_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/manifest+json; charset=utf-8"
+        );
+        assert_eq!(
+            manifest_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
+        );
+
+        let sw_resp = router
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/sw.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sw_resp.status(), StatusCode::OK);
+        assert_eq!(
+            sw_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            sw_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-store, must-revalidate"
+        );
+        assert_eq!(
+            sw_resp.headers().get("service-worker-allowed").unwrap(),
+            "/"
+        );
     }
 }

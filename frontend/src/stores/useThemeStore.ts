@@ -8,6 +8,9 @@ interface ThemeState {
 
 function applyTheme(dark: boolean): void {
   document.documentElement.classList.toggle('dark', dark);
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', dark ? '#0b0f17' : '#f1f5f9');
 }
 
 export const useThemeStore = create<ThemeState>((set, get) => ({
