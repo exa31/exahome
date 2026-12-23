@@ -1,11 +1,12 @@
 import { create } from 'zustand';
 
-import { homeApi } from '@/api';
-import type { Device, Remote, RemoteState, TemplateSummary } from '@/types';
+import { homeApi, subscribeSse } from '@/api';
+import type { Device, HomeStatePayload, Remote, RemoteState, StateEventPayload, TemplateSummary } from '@/types';
 
 interface HomeStoreState {
   loading: boolean;
   scanning: boolean;
+  realtimeConnected: boolean;
   devices: Device[];
   remotes: Remote[];
   templates: TemplateSummary[];
@@ -16,6 +17,8 @@ interface HomeStoreState {
   editMode: boolean;
   autoScanned: boolean;
   fetchState: (preserveSelection?: boolean) => Promise<void>;
+  applyStatePayload: (payload: HomeStatePayload, preserveSelection?: boolean) => void;
+  connectRealtime: () => () => void;
   setSelectedRemoteId: (id: string | null) => void;
   setEditMode: (editing: boolean) => void;
   markAutoScanned: () => void;
@@ -26,6 +29,7 @@ interface HomeStoreState {
 export const useHomeStore = create<HomeStoreState>((set, get) => ({
   loading: true,
   scanning: false,
+  realtimeConnected: false,
   devices: [],
   remotes: [],
   templates: [],
@@ -36,22 +40,18 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
   editMode: false,
   autoScanned: false,
 
-  fetchState: async (preserveSelection = true) => {
-    const res = await homeApi.getState();
-    if (!res.ok) {
-      set({ loading: false });
-      return;
-    }
-    const { remotes, devices, templates, lan_url, port, bind_host } = res.data;
+  applyStatePayload: (payload, preserveSelection = true) => {
+    const { remotes, devices, templates, lan_url, port, bind_host } = payload;
     const prevId = get().selectedRemoteId;
+    const list = remotes || [];
     const nextId =
-      preserveSelection && prevId && remotes.some((r) => r.id === prevId)
+      preserveSelection && prevId && list.some((r) => r.id === prevId)
         ? prevId
-        : remotes[0]?.id || null;
+        : list[0]?.id || null;
     set({
       loading: false,
       devices: devices || [],
-      remotes: remotes || [],
+      remotes: list,
       templates: templates || [],
       lanUrl: lan_url || '',
       port: port || 5050,
@@ -59,6 +59,25 @@ export const useHomeStore = create<HomeStoreState>((set, get) => ({
       selectedRemoteId: nextId,
     });
   },
+
+  fetchState: async (preserveSelection = true) => {
+    const res = await homeApi.getState();
+    if (!res.ok) {
+      set({ loading: false });
+      return;
+    }
+    get().applyStatePayload(res.data, preserveSelection);
+  },
+
+  connectRealtime: () =>
+    subscribeSse<StateEventPayload>('/api/v1/events', {
+      onMessage: (ev) => {
+        if (ev?.state) {
+          get().applyStatePayload(ev.state, true);
+        }
+      },
+      onStatus: (connected) => set({ realtimeConnected: connected }),
+    }),
 
   setSelectedRemoteId: (selectedRemoteId) => set({ selectedRemoteId }),
   setEditMode: (editMode) => set({ editMode }),

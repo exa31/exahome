@@ -18,7 +18,7 @@ use axum::{
     Json, Router,
 };
 use futures_util::stream::Stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
@@ -40,6 +40,14 @@ use crate::tuya::{cloud, ir_rf, lan};
 #[folder = "../frontend/dist"]
 struct EmbeddedUi;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct StateEvent {
+    pub event: String,
+    pub remote_id: Option<String>,
+    pub ts: String,
+    pub state: Value,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub store: Store,
@@ -48,6 +56,7 @@ pub struct AppState {
     pub cookie_key: String,
     pub rate_limiter: RateLimiter,
     pub log_tx: broadcast::Sender<AccessLog>,
+    pub state_tx: broadcast::Sender<StateEvent>,
     pub static_dir: Option<PathBuf>,
     pub active_port: Arc<Mutex<u16>>,
     pub active_host: Arc<Mutex<String>>,
@@ -63,6 +72,7 @@ impl AppState {
         let cookie_key = db.cookie_signing_key();
         let settings = db.get_settings();
         let (log_tx, _) = broadcast::channel(256);
+        let (state_tx, _) = broadcast::channel(128);
         Self {
             store,
             db,
@@ -70,10 +80,40 @@ impl AppState {
             cookie_key,
             rate_limiter: RateLimiter::default(),
             log_tx,
+            state_tx,
             static_dir,
             active_port: Arc::new(Mutex::new(settings.port)),
             active_host: Arc::new(Mutex::new(settings.bind_host)),
         }
+    }
+
+    pub fn build_state_payload(&self) -> Value {
+        let data = self.store.snapshot();
+        let devs: Vec<Value> = data.devices.iter().map(|d| d.to_api_json()).collect();
+        let port = *self.active_port.lock().expect("port lock");
+        let host = self.active_host.lock().expect("host lock").clone();
+        let lan_ip = lan::get_lan_ip();
+        json!({
+            "devices": devs,
+            "remotes": data.remotes,
+            "templates": templates(),
+            "lan_ip": lan_ip,
+            "lan_url": format!("http://{lan_ip}:{port}"),
+            "port": port,
+            "bind_host": host,
+        })
+    }
+
+    pub fn broadcast_state(&self, event: &str, remote_id: Option<&str>) {
+        if self.state_tx.receiver_count() == 0 {
+            return;
+        }
+        let _ = self.state_tx.send(StateEvent {
+            event: event.to_string(),
+            remote_id: remote_id.map(str::to_string),
+            ts: chrono::Utc::now().to_rfc3339(),
+            state: self.build_state_payload(),
+        });
     }
 
     pub fn lan_url(&self) -> String {
@@ -251,7 +291,7 @@ async fn auth_and_audit_middleware(
     let settings = state.db.get_settings();
     let (client_ip, country) = extract_client_ip(req.headers(), peer, settings.trust_proxy_headers);
     let user_agent = extract_user_agent(req.headers());
-    let is_sse = path == "/api/v1/logs/stream";
+    let is_sse = path == "/api/v1/logs/stream" || path == "/api/v1/events";
 
     if is_public_api(&path) {
         let resp = next.run(req).await;
@@ -374,8 +414,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/logout", post(api_auth_logout))
         .route("/auth/verify-pin", post(api_verify_pin))
         .route("/security/pin", put(api_update_pin))
-        // State & scan
+        // State, realtime events & scan
         .route("/state", get(api_state))
+        .route("/events", get(api_events_stream))
         .route("/scan", post(api_scan))
         .route("/export", get(api_export))
         .route("/import", post(api_import))
@@ -399,6 +440,7 @@ pub fn build_router(state: AppState) -> Router {
             put(api_update_remote).delete(api_delete_remote),
         )
         .route("/remotes/{id}/state", put(api_sync_remote_state))
+        .route("/remotes/{id}/layout", put(api_update_remote_layout))
         .route("/remotes/{id}/ac-midea", post(api_ac_midea))
         .route("/remotes/{id}/buttons", post(api_create_button))
         .route(
@@ -723,20 +765,40 @@ async fn api_auth_logout() -> Response {
 }
 
 async fn api_state(State(state): State<AppState>) -> impl IntoResponse {
-    let data = state.store.snapshot();
-    let devs: Vec<Value> = data.devices.iter().map(|d| d.to_api_json()).collect();
-    let port = *state.active_port.lock().expect("port lock");
-    let host = state.active_host.lock().expect("host lock").clone();
-    let lan_ip = lan::get_lan_ip();
-    Json(json!({
-        "devices": devs,
-        "remotes": data.remotes,
-        "templates": templates(),
-        "lan_ip": lan_ip,
-        "lan_url": format!("http://{lan_ip}:{port}"),
-        "port": port,
-        "bind_host": host,
-    }))
+    Json(state.build_state_payload())
+}
+
+async fn api_events_stream(State(state): State<AppState>) -> Response {
+    let rx = state.state_tx.subscribe();
+    let initial = StateEvent {
+        event: "snapshot".to_string(),
+        remote_id: None,
+        ts: chrono::Utc::now().to_rfc3339(),
+        state: state.build_state_payload(),
+    };
+    let initial_data = serde_json::to_string(&initial).unwrap_or_default();
+    let init_stream =
+        tokio_stream::once(Ok::<Event, Infallible>(Event::default().data(initial_data)));
+    let live_stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(ev) => {
+            let data = serde_json::to_string(&ev).unwrap_or_default();
+            Some(Ok(Event::default().data(data)))
+        }
+        Err(_) => None,
+    });
+    let combined = init_stream.chain(live_stream);
+    let mut resp = Sse::new(combined)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive"))
+        .into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
 }
 
 async fn api_scan(State(state): State<AppState>, body: Option<Json<Value>>) -> impl IntoResponse {
@@ -748,6 +810,7 @@ async fn api_scan(State(state): State<AppState>, body: Option<Json<Value>>) -> i
         .store
         .merge_scanned_devices(&scan_res.devices)
         .unwrap_or_default();
+    state.broadcast_state("devices_changed", None);
     let serialized: Vec<Value> = devices.iter().map(|d| d.to_api_json()).collect();
     Json(json!({ "scan": scan_res, "devices": serialized }))
 }
@@ -757,10 +820,13 @@ async fn api_create_device(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     match state.store.upsert_device(&body) {
-        Ok(dev) => (
-            StatusCode::CREATED,
-            Json(json!({ "ok": true, "device": dev.to_api_json() })),
-        ),
+        Ok(dev) => {
+            state.broadcast_state("devices_changed", None);
+            (
+                StatusCode::CREATED,
+                Json(json!({ "ok": true, "device": dev.to_api_json() })),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e })),
@@ -777,10 +843,13 @@ async fn api_update_device(
         m.insert("id".to_string(), Value::String(id));
     }
     match state.store.upsert_device(&body) {
-        Ok(dev) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "device": dev.to_api_json() })),
-        ),
+        Ok(dev) => {
+            state.broadcast_state("devices_changed", None);
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "device": dev.to_api_json() })),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e })),
@@ -793,7 +862,10 @@ async fn api_delete_device(
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
     match state.store.delete_device(&id) {
-        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(true) => {
+            state.broadcast_state("devices_changed", None);
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Perangkat tidak ditemukan." })),
@@ -981,6 +1053,7 @@ async fn api_cloud_fetch_keys(
         .store
         .merge_cloud_devices(&cloud_devs)
         .unwrap_or_default();
+    state.broadcast_state("devices_changed", None);
     let serialized: Vec<Value> = merged.iter().map(|d| d.to_api_json()).collect();
     (
         StatusCode::OK,
@@ -993,10 +1066,13 @@ async fn api_create_remote(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     match state.store.create_remote(&body) {
-        Ok(remote) => (
-            StatusCode::CREATED,
-            Json(json!({ "ok": true, "remote": remote })),
-        ),
+        Ok(remote) => {
+            state.broadcast_state("remotes_changed", Some(&remote.id));
+            (
+                StatusCode::CREATED,
+                Json(json!({ "ok": true, "remote": remote })),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e })),
@@ -1010,7 +1086,10 @@ async fn api_update_remote(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     match state.store.update_remote(&id, &body) {
-        Ok(Some(remote)) => (StatusCode::OK, Json(json!({ "ok": true, "remote": remote }))),
+        Ok(Some(remote)) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true, "remote": remote })))
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
@@ -1027,7 +1106,10 @@ async fn api_delete_remote(
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
     match state.store.delete_remote(&id) {
-        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(true) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
@@ -1039,13 +1121,46 @@ async fn api_delete_remote(
     }
 }
 
+#[derive(Deserialize)]
+struct UpdateLayoutBody {
+    layout: Option<Vec<String>>,
+    button_order: Option<Vec<String>>,
+}
+
+async fn api_update_remote_layout(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateLayoutBody>,
+) -> impl IntoResponse {
+    match state
+        .store
+        .update_remote_layout(&id, body.layout, body.button_order)
+    {
+        Ok(Some(remote)) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true, "remote": remote })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
 async fn api_sync_remote_state(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     match state.store.sync_remote_state(&id, &body) {
-        Ok(Some(st)) => (StatusCode::OK, Json(json!({ "ok": true, "state": st }))),
+        Ok(Some(st)) => {
+            state.broadcast_state("remote_state", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true, "state": st })))
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
@@ -1094,6 +1209,7 @@ async fn api_ac_midea(
         .record_ac_state(&id, power, temp, mode, fan)
         .ok()
         .flatten();
+    state.broadcast_state("remote_state", Some(&id));
     (
         StatusCode::OK,
         Json(json!({
@@ -1111,10 +1227,13 @@ async fn api_create_button(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     match state.store.upsert_button(&id, &body, None) {
-        Ok(Some(btn)) => (
-            StatusCode::CREATED,
-            Json(json!({ "ok": true, "button": btn })),
-        ),
+        Ok(Some(btn)) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (
+                StatusCode::CREATED,
+                Json(json!({ "ok": true, "button": btn })),
+            )
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
@@ -1132,7 +1251,10 @@ async fn api_update_button(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     match state.store.upsert_button(&id, &body, Some(&btn_id)) {
-        Ok(Some(btn)) => (StatusCode::OK, Json(json!({ "ok": true, "button": btn }))),
+        Ok(Some(btn)) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true, "button": btn })))
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Remote tidak ditemukan." })),
@@ -1149,7 +1271,10 @@ async fn api_delete_button(
     AxumPath((id, btn_id)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
     match state.store.delete_button(&id, &btn_id) {
-        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(true) => {
+            state.broadcast_state("remotes_changed", Some(&id));
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Tombol atau remote tidak ditemukan." })),
@@ -1259,6 +1384,7 @@ async fn api_press_button(
     let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
     if ok {
         let st = state.store.record_remote_press(&id, &btn_id).ok().flatten();
+        state.broadcast_state("remote_state", Some(&id));
         if let Some(m) = res.as_object_mut() {
             m.insert(
                 "remote_state".to_string(),
@@ -1276,7 +1402,10 @@ async fn api_export(State(state): State<AppState>) -> impl IntoResponse {
 async fn api_import(State(state): State<AppState>, Json(body): Json<Value>) -> impl IntoResponse {
     let replace = body.get("replace").and_then(Value::as_bool).unwrap_or(false);
     match state.store.import_remotes(&body, replace) {
-        Ok(remotes) => (StatusCode::OK, Json(json!({ "ok": true, "remotes": remotes }))),
+        Ok(remotes) => {
+            state.broadcast_state("remotes_changed", None);
+            (StatusCode::OK, Json(json!({ "ok": true, "remotes": remotes })))
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e })),
@@ -1821,5 +1950,171 @@ mod tests {
             router.oneshot(ok_req).await.unwrap().status(),
             StatusCode::OK
         );
+    }
+
+    #[tokio::test]
+    async fn button_real_state_tracking_templates_sync_and_layout() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        let (_, admin_sec) = db.create_secret("Test Admin", "admin").unwrap();
+        let state = AppState::new(store.clone(), db, "tok".to_string(), None);
+        let router = build_router(state);
+
+        // 1. All 9 universal appliance templates exist
+        let tpls = templates();
+        assert_eq!(tpls.len(), 9);
+
+        // 2. AC template auto-wires toggle state defaults (Swing=OFF, LED=ON, AI=OFF)
+        let ac_rem = store.create_remote(&json!({ "template": "ac", "name": "AC Kamar" })).unwrap();
+        assert_eq!(ac_rem.layout, vec!["status", "ac", "buttons", "history"]);
+        let ai_btn = ac_rem.buttons.iter().find(|b| b.label == "AI").unwrap();
+        assert_eq!(ai_btn.state_type, "toggle");
+        assert_eq!(ai_btn.state_default, "OFF");
+        let led_btn = ac_rem.buttons.iter().find(|b| b.label == "LED").unwrap();
+        assert_eq!(led_btn.state_type, "toggle");
+        assert_eq!(led_btn.state_default, "ON");
+
+        // 3. Toggle press flips AI OFF -> ON -> OFF
+        let st1 = store.record_remote_press(&ac_rem.id, &ai_btn.id).unwrap().unwrap();
+        assert_eq!(st1.values.get("ai").map(String::as_str), Some("ON"));
+        let st2 = store.record_remote_press(&ac_rem.id, &ai_btn.id).unwrap().unwrap();
+        assert_eq!(st2.values.get("ai").map(String::as_str), Some("OFF"));
+
+        // 4. LED template: color value + brightness step clamped 0..100
+        let led_rem = store.create_remote(&json!({ "template": "led", "name": "Lampu RGB" })).unwrap();
+        let merah_btn = led_rem.buttons.iter().find(|b| b.label == "Merah").unwrap();
+        let bright_up = led_rem.buttons.iter().find(|b| b.label == "Terang +").unwrap();
+        let ls1 = store.record_remote_press(&led_rem.id, &merah_btn.id).unwrap().unwrap();
+        assert_eq!(ls1.values.get("color").map(String::as_str), Some("Merah"));
+        let ls2 = store.record_remote_press(&led_rem.id, &bright_up.id).unwrap().unwrap();
+        assert_eq!(ls2.values.get("brightness").map(String::as_str), Some("100"));
+        let ls3 = store.record_remote_press(&led_rem.id, &bright_up.id).unwrap().unwrap();
+        assert_eq!(ls3.values.get("brightness").map(String::as_str), Some("100"));
+
+        // 5. Reset defaults restores LED=ON, AI=OFF, AC=25°C
+        let reset_st = store.sync_remote_state(&ac_rem.id, &json!({ "reset_defaults": true })).unwrap().unwrap();
+        assert_eq!(reset_st.values.get("led").map(String::as_str), Some("ON"));
+        assert_eq!(reset_st.values.get("ai").map(String::as_str), Some("OFF"));
+        assert_eq!(reset_st.ac.as_ref().map(|a| a.temp), Some(25));
+
+        // 6. PUT /api/v1/remotes/{id}/layout persists container + button drag order
+        let new_btn_order = vec![
+            led_btn.id.clone(),
+            ai_btn.id.clone(),
+        ];
+        let mut lay_req = HttpRequest::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/remotes/{}/layout", ac_rem.id))
+            .header("authorization", format!("Bearer {admin_sec}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "layout": ["ac", "status", "history", "buttons"],
+                    "button_order": new_btn_order
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        lay_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 7001))));
+        let lay_resp = router.oneshot(lay_req).await.unwrap();
+        assert_eq!(lay_resp.status(), StatusCode::OK);
+        let updated = store.get_remote(&ac_rem.id).unwrap();
+        assert_eq!(updated.layout, vec!["ac", "status", "history", "buttons"]);
+        assert_eq!(updated.buttons[0].id, led_btn.id);
+        assert_eq!(updated.buttons[1].id, ai_btn.id);
+        assert_eq!(updated.buttons.len(), ac_rem.buttons.len());
+    }
+
+    #[tokio::test]
+    async fn realtime_sse_events_multi_client() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (db, _) = Db::open(dir.path()).unwrap();
+        let (_, ctrl_sec) = db.create_secret("HP PWA", "control").unwrap();
+        let rem = store.create_remote(&json!({ "template": "ac", "name": "AC Test" })).unwrap();
+        let state = AppState::new(store, db, "tok".to_string(), None);
+        let router = build_router(state);
+
+        // 1. Unauthorized client blocked with 401
+        let mut unauth = HttpRequest::builder()
+            .uri("/api/v1/events")
+            .body(Body::empty())
+            .unwrap();
+        unauth
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8001))));
+        assert_eq!(
+            router.clone().oneshot(unauth).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 2. Two concurrent SSE subscribers connect and both get immediate snapshot
+        let make_sub = |port: u16| {
+            let mut req = HttpRequest::builder()
+                .uri("/api/v1/events")
+                .header("authorization", format!("Bearer {ctrl_sec}"))
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], port))));
+            req
+        };
+
+        let r1 = router.clone().oneshot(make_sub(8002)).await.unwrap();
+        let r2 = router.clone().oneshot(make_sub(8003)).await.unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(r2.status(), StatusCode::OK);
+
+        let mut s1 = r1.into_body().into_data_stream();
+        let mut s2 = r2.into_body().into_data_stream();
+
+        let snap1 = tokio::time::timeout(Duration::from_secs(2), s1.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let snap2 = tokio::time::timeout(Duration::from_secs(2), s2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&snap1).contains("\"event\":\"snapshot\""));
+        assert!(String::from_utf8_lossy(&snap2).contains("\"event\":\"snapshot\""));
+
+        // 3. Mutate state via PUT /state -> BOTH subscribers receive remote_state event
+        let mut sync_req = HttpRequest::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/remotes/{}/state", rem.id))
+            .header("authorization", format!("Bearer {ctrl_sec}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"values":{"ai":"ON","led":"OFF"},"ac":{"temp":23,"mode":"cool","fan":"low"}}"#))
+            .unwrap();
+        sync_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8004))));
+        assert_eq!(
+            router.oneshot(sync_req).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let ev1 = tokio::time::timeout(Duration::from_secs(2), s1.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let ev2 = tokio::time::timeout(Duration::from_secs(2), s2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let txt1 = String::from_utf8_lossy(&ev1);
+        let txt2 = String::from_utf8_lossy(&ev2);
+        assert!(txt1.contains("\"event\":\"remote_state\""));
+        assert!(txt1.contains("\"ai\":\"ON\""));
+        assert!(txt2.contains("\"event\":\"remote_state\""));
+        assert!(txt2.contains("\"temp\":23"));
     }
 }

@@ -24,11 +24,13 @@ export default function DashboardLayout() {
   const navigate = useNavigate();
   const { isDark, toggle } = useThemeStore();
   const { desktop, hasPin, secretName, requireSecret, logout, lockDesktop } = useAuthStore();
-  const { port, scanning, scanLan, fetchState } = useHomeStore();
+  const { port, scanning, realtimeConnected, scanLan, fetchState, connectRealtime } = useHomeStore();
 
   useEffect(() => {
     void fetchState();
-  }, [fetchState]);
+    const unsubscribe = connectRealtime();
+    return () => unsubscribe();
+  }, [fetchState, connectRealtime]);
 
   const handleScan = async () => {
     const res = await scanLan();
@@ -104,7 +106,7 @@ export default function DashboardLayout() {
                   {desktop ? 'Desktop Server' : 'Tunnel Web'}
                 </p>
                 <p className="exa-mono text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
-                  :{port} • Online
+                  :{port} • {realtimeConnected ? 'Live Sync' : 'Syncing...'}
                 </p>
               </div>
             </div>

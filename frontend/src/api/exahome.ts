@@ -103,11 +103,24 @@ export const homeApi = {
     apiRequest('/api/v1/remotes', { method: 'POST', body: payload }),
   updateRemote: (id: string, payload: Record<string, unknown>): Promise<ApiResult<{ ok: boolean; remote: Remote }>> =>
     apiRequest(`/api/v1/remotes/${id}`, { method: 'PUT', body: payload }),
+  updateRemoteLayout: (
+    id: string,
+    payload: { layout?: string[]; button_order?: string[] },
+  ): Promise<ApiResult<{ ok: boolean; remote: Remote }>> =>
+    apiRequest(`/api/v1/remotes/${id}/layout`, { method: 'PUT', body: payload }),
   deleteRemote: (id: string): Promise<ApiResult<{ ok: boolean }>> =>
     apiRequest(`/api/v1/remotes/${id}`, { method: 'DELETE' }),
   syncRemoteState: (
     id: string,
-    payload: { power?: string; mode?: string; button_id?: string; clear?: boolean },
+    payload: {
+      power?: string;
+      mode?: string;
+      button_id?: string;
+      values?: Record<string, string>;
+      ac?: AcState;
+      reset_defaults?: boolean;
+      clear?: boolean;
+    },
   ): Promise<ApiResult<{ ok: boolean; state: RemoteState }>> =>
     apiRequest(`/api/v1/remotes/${id}/state`, { method: 'PUT', body: payload }),
   sendAcMidea: (

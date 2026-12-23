@@ -50,11 +50,13 @@ Secara default (`require_secret: true`), semua endpoint `/api/v1/*` **wajib dive
 
 | Method | Path | Deskripsi |
 |---|---|---|
-| `GET` | `/api/v1/state` | Ambil semua devices, remotes, templates, LAN URL, dan port |
-| `POST` | `/api/v1/remotes` | Buat remote baru (`template`: `empty`, `fan`, `led`, `tv`, `ac`, `rf_switch`) |
+| `GET` | `/api/v1/state` | Ambil semua devices, remotes, templates, layout, values, LAN URL, dan port |
+| `GET` | `/api/v1/events` | **Realtime SSE stream** (`snapshot`, `remote_state`, `remotes_changed`, `devices_changed`) untuk sinkron lintas perangkat |
+| `POST` | `/api/v1/remotes` | Buat remote baru (`template`: `empty`, `ac`, `led`, `fan`, `tv`, `audio`, `air_purifier`, `curtain`, `rf_switch`) |
 | `PUT` | `/api/v1/remotes/{id}` | Edit nama, ikon, kolom, `device_id`, `ac_protocol` (`""` / `"midea"`), catatan |
+| `PUT` | `/api/v1/remotes/{id}/layout` | Simpan urutan container (`status`/`ac`/`buttons`/`history`) & urutan tombol (`button_order`) hasil drag & drop |
 | `DELETE` | `/api/v1/remotes/{id}` | Hapus remote |
-| `PUT` | `/api/v1/remotes/{id}/state` | Sync status UI manual **tanpa kirim IR/RF** (`{ power, mode, button_id }` atau `{ clear: true }`) |
+| `PUT` | `/api/v1/remotes/{id}/state` | Sync status UI manual **tanpa kirim IR/RF** (`{ power?, mode?, values?, ac?, button_id?, reset_defaults?, clear? }`) |
 | `POST` | `/api/v1/remotes/{id}/ac-midea` | Kirim paket 48-bit AC Midea (`17–30°C ±1°C`) & simpan state |
 | `POST` | `/api/v1/remotes/{id}/buttons` | Tambah tombol (`ir`, `rf`, `dp`, `macro`) |
 | `PUT` | `/api/v1/remotes/{id}/buttons/{btn_id}` | Edit tombol |

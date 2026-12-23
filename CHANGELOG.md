@@ -5,6 +5,15 @@ All notable changes to **ExaHome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-23
+
+### Added
+- **Per-Button Real State & Value Tracking**: Each button now supports configurable real-state behavior (`toggle`, `cycle`, `value`, `step`, `none`), `state_key`, `state_label`, `state_default`, `state_options`, `state_min`/`max`/`step`/`unit`, and grid `span` (`1`/`2`) — automatically inferred for legacy buttons (`AI`, `LED`, `Swing`, `Suhu +/-`, `Terang +/-`, `Warm/Cool/Merah/...`, `Speed +/-`, `Vol +/-`, `Mode`, `Fan`, `Timer`, `Buka/Tutup/Stop`).
+- **9 Universal Appliance Templates**: Added ready-to-use templates for `ac` (Smart Midea + Swing/LED/AI/Sleep/Turbo), `led` (RGB Strip + Brightness + Colors), `fan`, `tv`, `audio`, `air_purifier`, `curtain`, `rf_switch` (4 independent channels), and `empty`, plus 1-click button state presets inside the Edit Button modal.
+- **Drag & Drop Modular Remote Layout**: Reorderable containers (`status`, `ac`, `buttons`, `history`) and draggable button cards via `PUT /api/v1/remotes/{id}/layout`, persisted to `store.json` and mirrored across all devices.
+- **Live Status Container & Reset to Default**: Displays real values for Power, AC temperature/mode/fan, and every tracked indicator (`AI: ON/OFF`, `LED: ON/OFF`, `Swing: ON/OFF`, lamp color, brightness, speed, volume, etc.) with dynamic Sync UI controls and 1-click **Reset ke Default**.
+- **Realtime Multi-Device Sync (SSE)**: Added `GET /api/v1/events` emitting immediate `snapshot` plus live `remote_state`, `remotes_changed`, and `devices_changed` events across Desktop, Web, and Portfolio v2 PWA clients using `fetch()` `ReadableStream` SSE with Cloudflare-friendly anti-buffering headers.
+
 ## [2.2.5] - 2026-12-23
 
 ### Security

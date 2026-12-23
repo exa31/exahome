@@ -1,0 +1,456 @@
+import type { ButtonStateType, LayoutSection, Remote, RemoteButton } from '@/types';
+
+export interface ButtonStatePreset {
+  key: string;
+  label: string;
+  description: string;
+  state_type: ButtonStateType;
+  state_key: string;
+  state_label: string;
+  state_value: string;
+  state_default: string;
+  state_options: string[];
+  state_min: number;
+  state_max: number;
+  state_step: number;
+  state_unit: string;
+  state_power: '' | 'ON' | 'OFF' | 'TOGGLE';
+}
+
+export const BUTTON_STATE_PRESETS: ButtonStatePreset[] = [
+  {
+    key: 'toggle_feature',
+    label: 'Toggle ON/OFF (AI / LED / Swing / Mute)',
+    description: 'Berubah ON ↔ OFF tiap ditekan',
+    state_type: 'toggle',
+    state_key: '',
+    state_label: '',
+    state_value: '',
+    state_default: 'OFF',
+    state_options: [],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+  {
+    key: 'power_toggle',
+    label: 'Power Toggle (ON / OFF)',
+    description: 'Flip status Power utama perangkat',
+    state_type: 'toggle',
+    state_key: 'power',
+    state_label: 'Power',
+    state_value: '',
+    state_default: 'OFF',
+    state_options: [],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: 'TOGGLE',
+  },
+  {
+    key: 'power_on',
+    label: 'Set ON (Power Nyala)',
+    description: 'Menyetel status Power ke ON',
+    state_type: 'value',
+    state_key: 'power',
+    state_label: 'Power',
+    state_value: 'ON',
+    state_default: 'OFF',
+    state_options: [],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: 'ON',
+  },
+  {
+    key: 'power_off',
+    label: 'Set OFF (Power Mati)',
+    description: 'Menyetel status Power ke OFF',
+    state_type: 'value',
+    state_key: 'power',
+    state_label: 'Power',
+    state_value: 'OFF',
+    state_default: 'OFF',
+    state_options: [],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: 'OFF',
+  },
+  {
+    key: 'lamp_color',
+    label: 'Warna Lampu / RGB',
+    description: 'Grup state_key "color" (Warm/Cool/Merah/Biru/...)',
+    state_type: 'value',
+    state_key: 'color',
+    state_label: 'Warna',
+    state_value: '',
+    state_default: 'Warm',
+    state_options: [],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+  {
+    key: 'lamp_bright_up',
+    label: 'Kecerahan Lampu (+20%)',
+    description: 'Naikkan nilai kecerahan 0–100%',
+    state_type: 'step',
+    state_key: 'brightness',
+    state_label: 'Kecerahan',
+    state_value: '',
+    state_default: '80',
+    state_options: [],
+    state_min: 0,
+    state_max: 100,
+    state_step: 20,
+    state_unit: '%',
+    state_power: '',
+  },
+  {
+    key: 'lamp_bright_down',
+    label: 'Kecerahan Lampu (−20%)',
+    description: 'Turunkan nilai kecerahan 0–100%',
+    state_type: 'step',
+    state_key: 'brightness',
+    state_label: 'Kecerahan',
+    state_value: '',
+    state_default: '80',
+    state_options: [],
+    state_min: 0,
+    state_max: 100,
+    state_step: -20,
+    state_unit: '%',
+    state_power: '',
+  },
+  {
+    key: 'ac_temp_up',
+    label: 'Suhu AC (+1°C)',
+    description: 'Naikkan suhu 17–30°C',
+    state_type: 'step',
+    state_key: 'temp',
+    state_label: 'Suhu',
+    state_value: '',
+    state_default: '25',
+    state_options: [],
+    state_min: 17,
+    state_max: 30,
+    state_step: 1,
+    state_unit: '°C',
+    state_power: '',
+  },
+  {
+    key: 'ac_temp_down',
+    label: 'Suhu AC (−1°C)',
+    description: 'Turunkan suhu 17–30°C',
+    state_type: 'step',
+    state_key: 'temp',
+    state_label: 'Suhu',
+    state_value: '',
+    state_default: '25',
+    state_options: [],
+    state_min: 17,
+    state_max: 30,
+    state_step: -1,
+    state_unit: '°C',
+    state_power: '',
+  },
+  {
+    key: 'fan_speed_up',
+    label: 'Speed Kipas (+1 Lvl)',
+    description: 'Naikkan level kipas 1–5',
+    state_type: 'step',
+    state_key: 'speed',
+    state_label: 'Speed',
+    state_value: '',
+    state_default: '1',
+    state_options: [],
+    state_min: 1,
+    state_max: 5,
+    state_step: 1,
+    state_unit: 'Lvl',
+    state_power: '',
+  },
+  {
+    key: 'fan_speed_down',
+    label: 'Speed Kipas (−1 Lvl)',
+    description: 'Turunkan level kipas 1–5',
+    state_type: 'step',
+    state_key: 'speed',
+    state_label: 'Speed',
+    state_value: '',
+    state_default: '1',
+    state_options: [],
+    state_min: 1,
+    state_max: 5,
+    state_step: -1,
+    state_unit: 'Lvl',
+    state_power: '',
+  },
+  {
+    key: 'cycle_mode',
+    label: 'Mode (Auto / Normal / Eco / Turbo)',
+    description: 'Berputar melewati daftar mode',
+    state_type: 'cycle',
+    state_key: 'mode',
+    state_label: 'Mode',
+    state_value: '',
+    state_default: 'Auto',
+    state_options: ['Auto', 'Normal', 'Eco', 'Turbo'],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+  {
+    key: 'cycle_fan',
+    label: 'Fan AC (Auto / Low / Med / High)',
+    description: 'Berputar kecepatan fan AC',
+    state_type: 'cycle',
+    state_key: 'fan',
+    state_label: 'Fan',
+    state_value: '',
+    state_default: 'Auto',
+    state_options: ['Auto', 'Low', 'Med', 'High'],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+  {
+    key: 'volume_up',
+    label: 'Volume (+5%)',
+    description: 'Naikkan volume 0–100%',
+    state_type: 'step',
+    state_key: 'volume',
+    state_label: 'Volume',
+    state_value: '',
+    state_default: '30',
+    state_options: [],
+    state_min: 0,
+    state_max: 100,
+    state_step: 5,
+    state_unit: '%',
+    state_power: '',
+  },
+  {
+    key: 'volume_down',
+    label: 'Volume (−5%)',
+    description: 'Turunkan volume 0–100%',
+    state_type: 'step',
+    state_key: 'volume',
+    state_label: 'Volume',
+    state_value: '',
+    state_default: '30',
+    state_options: [],
+    state_min: 0,
+    state_max: 100,
+    state_step: -5,
+    state_unit: '%',
+    state_power: '',
+  },
+  {
+    key: 'source_cycle',
+    label: 'Source / Input (HDMI / AV / BT)',
+    description: 'Berputar antar sumber input TV / Audio',
+    state_type: 'cycle',
+    state_key: 'source',
+    state_label: 'Source',
+    state_value: '',
+    state_default: 'HDMI 1',
+    state_options: ['HDMI 1', 'HDMI 2', 'AV', 'BT'],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+  {
+    key: 'timer_cycle',
+    label: 'Timer (OFF / 1–8 Jam)',
+    description: 'Berputar pilihan timer mati otomatis',
+    state_type: 'cycle',
+    state_key: 'timer',
+    state_label: 'Timer',
+    state_value: '',
+    state_default: 'OFF',
+    state_options: ['OFF', '1 Jam', '2 Jam', '4 Jam', '8 Jam'],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+  {
+    key: 'curtain_pos',
+    label: 'Posisi Gorden (Buka / Stop / Tutup)',
+    description: 'Set posisi gorden/tirai motorized',
+    state_type: 'value',
+    state_key: 'curtain',
+    state_label: 'Gorden',
+    state_value: '',
+    state_default: 'Tertutup',
+    state_options: [],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+  {
+    key: 'none',
+    label: 'Tanpa Status (Aksi Saja)',
+    description: 'Tidak melacak status (mis. OK, Back, Arrow)',
+    state_type: 'none',
+    state_key: '',
+    state_label: '',
+    state_value: '',
+    state_default: '',
+    state_options: [],
+    state_min: 0,
+    state_max: 0,
+    state_step: 0,
+    state_unit: '',
+    state_power: '',
+  },
+];
+
+export interface TrackedIndicator {
+  key: string;
+  label: string;
+  icon: string;
+  type: ButtonStateType;
+  value: string;
+  defaultValue: string;
+  options: string[];
+  min: number;
+  max: number;
+  step: number;
+  unit: string;
+}
+
+export const DEFAULT_LAYOUT: LayoutSection[] = ['status', 'ac', 'buttons', 'history'];
+
+export function getRemoteLayout(rem: Remote): LayoutSection[] {
+  const valid: LayoutSection[] = [];
+  for (const item of rem.layout || []) {
+    if (DEFAULT_LAYOUT.includes(item) && !valid.includes(item)) {
+      valid.push(item);
+    }
+  }
+  for (const sec of DEFAULT_LAYOUT) {
+    if (!valid.includes(sec)) {
+      valid.push(sec);
+    }
+  }
+  return valid;
+}
+
+export function getTrackedIndicators(rem: Remote): TrackedIndicator[] {
+  const map = new Map<string, TrackedIndicator>();
+  const vals = rem.state?.values || {};
+  for (const b of rem.buttons) {
+    const stype = b.state_type || 'none';
+    if (stype === 'none' || !b.state_key) {
+      continue;
+    }
+    const existing = map.get(b.state_key);
+    if (!existing) {
+      const val =
+        b.state_key === 'power'
+          ? rem.state?.power || vals.power || b.state_default || 'OFF'
+          : b.state_key === 'temp' && rem.ac_protocol === 'midea' && rem.state?.ac?.temp
+            ? String(rem.state.ac.temp)
+            : vals[b.state_key] ?? b.state_default ?? '';
+      map.set(b.state_key, {
+        key: b.state_key,
+        label: b.state_label || b.label,
+        icon: b.icon || '',
+        type: stype,
+        value: val,
+        defaultValue: b.state_default || '',
+        options:
+          stype === 'value' && b.state_value
+            ? [b.state_value]
+            : [...(b.state_options || [])],
+        min: b.state_min ?? 0,
+        max: b.state_max ?? 100,
+        step: Math.abs(b.state_step || 1),
+        unit: b.state_unit || '',
+      });
+    } else if (stype === 'value' && b.state_value && !existing.options.includes(b.state_value)) {
+      existing.options.push(b.state_value);
+    } else if (stype === 'cycle' && b.state_options?.length) {
+      for (const opt of b.state_options) {
+        if (!existing.options.includes(opt)) {
+          existing.options.push(opt);
+        }
+      }
+    }
+  }
+  return Array.from(map.values()).filter((ind) => ind.key !== 'power' && !(rem.ac_protocol === 'midea' && ['temp', 'mode', 'fan'].includes(ind.key)));
+}
+
+export function getButtonBadgeValue(rem: Remote, b: RemoteButton): { text: string; active: boolean } | null {
+  const stype = b.state_type || 'none';
+  if (stype === 'none' || !b.state_key) {
+    return null;
+  }
+  const vals = rem.state?.values || {};
+  const raw =
+    b.state_key === 'power'
+      ? rem.state?.power || vals.power || b.state_default || 'OFF'
+      : vals[b.state_key] ?? b.state_default ?? '';
+  if (stype === 'value') {
+    const match = Boolean(b.state_value && raw.toLowerCase() === b.state_value.toLowerCase());
+    return match ? { text: 'AKTIF', active: true } : null;
+  }
+  if (stype === 'toggle') {
+    const active = raw.toUpperCase() === 'ON' || raw.toLowerCase() === 'play';
+    return { text: raw || 'OFF', active };
+  }
+  if (stype === 'step') {
+    const text = raw ? `${raw}${b.state_unit || ''}` : `${b.state_default || b.state_min || 0}${b.state_unit || ''}`;
+    return { text, active: false };
+  }
+  return raw ? { text: raw, active: raw.toUpperCase() !== 'OFF' } : null;
+}
+
+export function colorDotHex(value: string): string | null {
+  const v = value.trim().toLowerCase();
+  const map: Record<string, string> = {
+    merah: '#ef4444',
+    red: '#ef4444',
+    hijau: '#22c55e',
+    green: '#22c55e',
+    biru: '#3b82f6',
+    blue: '#3b82f6',
+    ungu: '#a855f7',
+    purple: '#a855f7',
+    kuning: '#eab308',
+    warm: '#f59e0b',
+    cool: '#38bdf8',
+    cyan: '#06b6d4',
+    putih: '#f8fafc',
+  };
+  return map[v] || null;
+}
+
+export function reorderArray<T>(list: T[], fromIdx: number, toIdx: number): T[] {
+  const copy = [...list];
+  if (fromIdx < 0 || toIdx < 0 || fromIdx >= copy.length || toIdx >= copy.length || fromIdx === toIdx) {
+    return copy;
+  }
+  const [moved] = copy.splice(fromIdx, 1);
+  copy.splice(toIdx, 0, moved);
+  return copy;
+}

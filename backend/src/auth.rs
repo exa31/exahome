@@ -289,7 +289,7 @@ pub fn scope_allows(scope: &str, method: &str, path: &str) -> bool {
     if scope == "control" {
         return path.ends_with("/press")
             || path.ends_with("/ac-midea")
-            || (method == "PUT" && path.ends_with("/state"))
+            || (method == "PUT" && (path.ends_with("/state") || path.ends_with("/layout")))
             || path.ends_with("/auth/logout");
     }
     false

@@ -19,6 +19,8 @@ export interface MacroStep {
 export type ButtonKind = 'ir' | 'rf' | 'dp' | 'macro';
 export type ButtonColor = 'default' | 'red' | 'green' | 'blue' | 'amber' | 'purple';
 export type PowerRule = '' | 'ON' | 'OFF' | 'TOGGLE';
+export type ButtonStateType = 'none' | 'toggle' | 'cycle' | 'value' | 'step';
+export type LayoutSection = 'status' | 'ac' | 'buttons' | 'history';
 
 export interface RemoteButton {
   id: string;
@@ -35,6 +37,17 @@ export interface RemoteButton {
   steps: MacroStep[];
   state_power: PowerRule;
   state_mode: string;
+  state_type?: ButtonStateType;
+  state_key?: string;
+  state_label?: string;
+  state_value?: string;
+  state_default?: string;
+  state_options?: string[];
+  state_min?: number;
+  state_max?: number;
+  state_step?: number;
+  state_unit?: string;
+  span?: number;
   notes: string;
 }
 
@@ -60,6 +73,7 @@ export interface RemoteState {
   power: '' | 'ON' | 'OFF';
   mode: string;
   ac?: AcState;
+  values?: Record<string, string>;
   updated_at: string;
   source: '' | 'press' | 'sync';
   history: HistoryEntry[];
@@ -74,8 +88,16 @@ export interface Remote {
   ac_protocol: '' | 'midea';
   notes: string;
   buttons: RemoteButton[];
+  layout?: LayoutSection[];
   state: RemoteState;
   created_at: string;
+}
+
+export interface StateEventPayload {
+  event: 'snapshot' | 'remote_state' | 'remotes_changed' | 'devices_changed';
+  remote_id?: string | null;
+  ts: string;
+  state: HomeStatePayload;
 }
 
 export interface TemplateSummary {

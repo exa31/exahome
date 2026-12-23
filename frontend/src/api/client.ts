@@ -118,3 +118,102 @@ export async function apiRequest<T = Record<string, unknown>>(
     };
   }
 }
+
+export interface SseSubscriptionOptions<T> {
+  onMessage: (data: T) => void;
+  onStatus?: (connected: boolean) => void;
+}
+
+export function subscribeSse<T>(path: string, options: SseSubscriptionOptions<T>): () => void {
+  let closed = false;
+  let backoffMs = 1000;
+  let controller: AbortController | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleReconnect = () => {
+    if (closed) {
+      return;
+    }
+    options.onStatus?.(false);
+    const delay = backoffMs;
+    backoffMs = Math.min(10000, backoffMs * 2);
+    reconnectTimer = setTimeout(() => {
+      void connect();
+    }, delay);
+  };
+
+  const connect = async () => {
+    if (closed) {
+      return;
+    }
+    controller = new AbortController();
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+    };
+    if (internalToken) {
+      headers['X-ExaHome-Internal'] = internalToken;
+    }
+
+    try {
+      const resp = await fetch(`${apiBaseUrl}${path}`, {
+        method: 'GET',
+        headers,
+        credentials: internalToken ? 'omit' : 'include',
+        signal: controller.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        scheduleReconnect();
+        return;
+      }
+      backoffMs = 1000;
+      options.onStatus?.(true);
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          const dataLines = block
+            .split('\n')
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trimStart());
+          if (dataLines.length === 0) {
+            continue;
+          }
+          try {
+            const parsed = JSON.parse(dataLines.join('\n')) as T;
+            options.onMessage(parsed);
+          } catch {
+            // ignore malformed SSE event or keep-alive
+          }
+        }
+      }
+      if (!closed) {
+        scheduleReconnect();
+      }
+    } catch {
+      if (!closed) {
+        scheduleReconnect();
+      }
+    }
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+    }
+    controller?.abort();
+    options.onStatus?.(false);
+  };
+}

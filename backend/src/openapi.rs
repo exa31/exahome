@@ -149,8 +149,22 @@ pub fn openapi_spec() -> Value {
             "/api/v1/state": {
                 "get": {
                     "tags": ["Remotes & AC"],
-                    "summary": "Fetch all devices, remotes, templates, and active port info",
+                    "summary": "Fetch all devices, remotes, templates, layout, values, and active port info",
                     "responses": { "200": { "description": "Full ExaHome state" }, "401": { "description": "Unauthorized" } }
+                }
+            },
+            "/api/v1/events": {
+                "get": {
+                    "tags": ["Remotes & AC"],
+                    "summary": "Realtime multi-device state sync stream (SSE)",
+                    "responses": { "200": { "description": "text/event-stream emitting snapshot, remote_state, remotes_changed, devices_changed" }, "401": { "description": "Unauthorized" } }
+                }
+            },
+            "/api/v1/remotes/{id}/layout": {
+                "put": {
+                    "tags": ["Remotes & AC"],
+                    "summary": "Reorder modular containers and button order (drag & drop)",
+                    "responses": { "200": { "description": "Updated remote layout" } }
                 }
             },
             "/api/v1/remotes": {
@@ -166,7 +180,7 @@ pub fn openapi_spec() -> Value {
                                     "properties": {
                                         "name": { "type": "string", "example": "Kipas Kamar" },
                                         "icon": { "type": "string", "example": "🌀" },
-                                        "template": { "type": "string", "enum": ["empty", "fan", "led", "tv", "ac", "rf_switch"] },
+                                        "template": { "type": "string", "enum": ["empty", "ac", "led", "fan", "tv", "audio", "air_purifier", "curtain", "rf_switch"] },
                                         "ac_protocol": { "type": "string", "enum": ["", "midea"] },
                                         "columns": { "type": "integer", "minimum": 1, "maximum": 6 },
                                         "device_id": { "type": "string" }

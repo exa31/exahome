@@ -3,6 +3,7 @@ import { Checkbox } from 'primereact/checkbox';
 import { Dialog } from 'primereact/dialog';
 import { Dropdown } from 'primereact/dropdown';
 import { InputNumber } from 'primereact/inputnumber';
+import { InputSwitch } from 'primereact/inputswitch';
 import { InputText } from 'primereact/inputtext';
 import { InputTextarea } from 'primereact/inputtextarea';
 import { Skeleton } from 'primereact/skeleton';
@@ -18,10 +19,20 @@ import type {
   AcState,
   ButtonColor,
   ButtonKind,
+  ButtonStateType,
+  LayoutSection,
   PowerRule,
   Remote,
   RemoteButton,
 } from '@/types';
+import {
+  BUTTON_STATE_PRESETS,
+  colorDotHex,
+  getButtonBadgeValue,
+  getRemoteLayout,
+  getTrackedIndicators,
+  reorderArray,
+} from '@/utils';
 
 interface OutletCtx {
   toastRef: RefObject<Toast | null>;
@@ -104,11 +115,28 @@ export default function Remotes() {
   const [btnDpVal, setBtnDpVal] = useState('');
   const [btnStatePower, setBtnStatePower] = useState<PowerRule>('');
   const [btnStateMode, setBtnStateMode] = useState('');
+  const [btnStateType, setBtnStateType] = useState<ButtonStateType>('none');
+  const [btnStateKey, setBtnStateKey] = useState('');
+  const [btnStateLabel, setBtnStateLabel] = useState('');
+  const [btnStateValue, setBtnStateValue] = useState('');
+  const [btnStateDefault, setBtnStateDefault] = useState('');
+  const [btnStateOptions, setBtnStateOptions] = useState('');
+  const [btnStateMin, setBtnStateMin] = useState(0);
+  const [btnStateMax, setBtnStateMax] = useState(100);
+  const [btnStateStep, setBtnStateStep] = useState(1);
+  const [btnStateUnit, setBtnStateUnit] = useState('');
+  const [btnSpan, setBtnSpan] = useState(1);
+  const [btnPresetKey, setBtnPresetKey] = useState('');
 
   const [showSyncDlg, setShowSyncDlg] = useState(false);
   const [syncPower, setSyncPower] = useState('');
   const [syncMode, setSyncMode] = useState('');
   const [syncBtnId, setSyncBtnId] = useState('');
+  const [syncValues, setSyncValues] = useState<Record<string, string>>({});
+  const [syncAc, setSyncAc] = useState<AcState>({ temp: 25, mode: 'cool', fan: 'auto' });
+
+  const [dragSection, setDragSection] = useState<LayoutSection | null>(null);
+  const [dragBtnId, setDragBtnId] = useState<string | null>(null);
 
   const [showLearnDlg, setShowLearnDlg] = useState(false);
   const [learnBtn, setLearnBtn] = useState<RemoteButton | null>(null);
@@ -285,7 +313,40 @@ export default function Remotes() {
     setBtnDpVal(btn?.dp_value || '');
     setBtnStatePower(btn?.state_power || '');
     setBtnStateMode(btn?.state_mode || '');
+    setBtnStateType(btn?.state_type || 'none');
+    setBtnStateKey(btn?.state_key || '');
+    setBtnStateLabel(btn?.state_label || '');
+    setBtnStateValue(btn?.state_value || '');
+    setBtnStateDefault(btn?.state_default || '');
+    setBtnStateOptions((btn?.state_options || []).join(', '));
+    setBtnStateMin(btn?.state_min ?? 0);
+    setBtnStateMax(btn?.state_max ?? 100);
+    setBtnStateStep(btn?.state_step || 1);
+    setBtnStateUnit(btn?.state_unit || '');
+    setBtnSpan(btn?.span === 2 ? 2 : 1);
+    setBtnPresetKey('');
     setShowBtnDlg(true);
+  };
+
+  const applyPreset = (presetKey: string) => {
+    setBtnPresetKey(presetKey);
+    const preset = BUTTON_STATE_PRESETS.find((p) => p.key === presetKey);
+    if (!preset) {
+      return;
+    }
+    setBtnStateType(preset.state_type);
+    setBtnStateKey(preset.state_key);
+    setBtnStateLabel(preset.state_label);
+    setBtnStateValue(preset.state_value);
+    setBtnStateDefault(preset.state_default);
+    setBtnStateOptions(preset.state_options.join(', '));
+    setBtnStateMin(preset.state_min);
+    setBtnStateMax(preset.state_max);
+    setBtnStateStep(preset.state_step || 1);
+    setBtnStateUnit(preset.state_unit);
+    if (preset.state_power !== undefined) {
+      setBtnStatePower(preset.state_power);
+    }
   };
 
   const saveBtn = async (e: FormEvent) => {
@@ -306,6 +367,20 @@ export default function Remotes() {
       dp_value: btnDpVal,
       state_power: btnStatePower,
       state_mode: btnStateMode.trim(),
+      state_type: btnStateType,
+      state_key: btnStateKey.trim(),
+      state_label: btnStateLabel.trim(),
+      state_value: btnStateValue.trim(),
+      state_default: btnStateDefault.trim(),
+      state_options: btnStateOptions
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      state_min: btnStateMin,
+      state_max: btnStateMax,
+      state_step: btnStateStep,
+      state_unit: btnStateUnit.trim(),
+      span: btnSpan,
     };
     const res = editingBtn
       ? await homeApi.updateButton(activeRemote.id, editingBtn.id, payload)
@@ -334,9 +409,17 @@ export default function Remotes() {
     if (!activeRemote) {
       return;
     }
+    const initialVals: Record<string, string> = { ...(activeRemote.state?.values || {}) };
+    for (const ind of getTrackedIndicators(activeRemote)) {
+      if (initialVals[ind.key] === undefined) {
+        initialVals[ind.key] = ind.value || ind.defaultValue || '';
+      }
+    }
     setSyncPower(activeRemote.state?.power || '');
     setSyncMode(activeRemote.state?.mode || '');
     setSyncBtnId(activeRemote.state?.last_button_id || '');
+    setSyncValues(initialVals);
+    setSyncAc(getAcState(activeRemote));
     setShowSyncDlg(true);
   };
 
@@ -349,11 +432,25 @@ export default function Remotes() {
       power: syncPower,
       mode: syncMode.trim(),
       button_id: syncBtnId,
+      values: syncValues,
+      ac: activeRemote.ac_protocol === 'midea' ? syncAc : undefined,
     });
     if (res.ok) {
       patchRemoteState(activeRemote.id, res.data.state);
       setShowSyncDlg(false);
-      notify('success', 'Status UI disinkronkan', 'Tidak ada sinyal IR yang dikirim.');
+      notify('success', 'Status real disinkronkan', 'Langsung tersinkron ke semua perangkat.');
+    }
+  };
+
+  const resetSyncDefaults = async () => {
+    if (!activeRemote) {
+      return;
+    }
+    const res = await homeApi.syncRemoteState(activeRemote.id, { reset_defaults: true });
+    if (res.ok) {
+      patchRemoteState(activeRemote.id, res.data.state);
+      setShowSyncDlg(false);
+      notify('info', 'Semua status dikembalikan ke Default');
     }
   };
 
@@ -365,8 +462,56 @@ export default function Remotes() {
     if (res.ok) {
       patchRemoteState(activeRemote.id, res.data.state);
       setShowSyncDlg(false);
-      notify('info', 'Status direset');
+      notify('info', 'Status direset kosong');
     }
+  };
+
+  const persistLayout = async (nextLayout: LayoutSection[], nextButtons?: string[]) => {
+    if (!activeRemote) {
+      return;
+    }
+    const res = await homeApi.updateRemoteLayout(activeRemote.id, {
+      layout: nextLayout,
+      button_order: nextButtons,
+    });
+    if (res.ok) {
+      await fetchState();
+      notify('success', 'Layout disimpan & tersinkron');
+    } else {
+      notify('error', 'Gagal simpan layout', res.error);
+    }
+  };
+
+  const moveSection = async (sec: LayoutSection, delta: -1 | 1) => {
+    if (!activeRemote) {
+      return;
+    }
+    const cur = getRemoteLayout(activeRemote);
+    const idx = cur.indexOf(sec);
+    const next = reorderArray(cur, idx, idx + delta);
+    await persistLayout(next);
+  };
+
+  const handleDropSection = async (targetSec: LayoutSection) => {
+    if (!activeRemote || !dragSection || dragSection === targetSec) {
+      setDragSection(null);
+      return;
+    }
+    const cur = getRemoteLayout(activeRemote);
+    const next = reorderArray(cur, cur.indexOf(dragSection), cur.indexOf(targetSec));
+    setDragSection(null);
+    await persistLayout(next);
+  };
+
+  const handleDropButton = async (targetBtnId: string) => {
+    if (!activeRemote || !dragBtnId || dragBtnId === targetBtnId) {
+      setDragBtnId(null);
+      return;
+    }
+    const ids = activeRemote.buttons.map((b) => b.id);
+    const next = reorderArray(ids, ids.indexOf(dragBtnId), ids.indexOf(targetBtnId));
+    setDragBtnId(null);
+    await persistLayout(getRemoteLayout(activeRemote), next);
   };
 
   const openLearn = (btn: RemoteButton) => {
@@ -663,189 +808,348 @@ export default function Remotes() {
               </div>
             </div>
 
-            {/* Persistent Last-State Bar */}
-            <div className="exa-card-soft px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                {activeRemote.state?.power && (
-                  <Tag
-                    value={activeRemote.state.power}
-                    severity={activeRemote.state.power === 'ON' ? 'success' : 'secondary'}
-                  />
-                )}
-                {activeRemote.state?.mode && (
-                  <Tag value={activeRemote.state.mode} severity="info" />
-                )}
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  {activeRemote.state?.last_label
-                    ? `Terakhir: ${activeRemote.state.last_icon ? `${activeRemote.state.last_icon} ` : ''}${activeRemote.state.last_label} • ${formatTime(activeRemote.state.updated_at)}${activeRemote.state.source === 'sync' ? ' (Sync)' : ''}`
-                    : 'Belum ada status tersimpan'}
-                </span>
-              </div>
-              <Button label="Sync UI" icon="pi pi-sync" size="small" text onClick={openSync} />
-            </div>
+            {/* Modular Drag & Drop Layout Containers */}
+            {(() => {
+              const layoutOrder = getRemoteLayout(activeRemote);
+              const indicators = getTrackedIndicators(activeRemote);
+              const sectionMeta: Record<LayoutSection, string> = {
+                status: 'Status Real & Indikator',
+                ac: 'Smart AC Thermostat',
+                buttons: 'Grid Tombol Remote',
+                history: 'Riwayat Terakhir',
+              };
 
-            {/* Smart Midea AC Thermostat Card */}
-            {activeRemote.ac_protocol === 'midea' && (() => {
-              const ac = getAcState(activeRemote);
-              const isOn = activeRemote.state?.power === 'ON';
-              return (
-                <div
-                  className={`rounded-2xl p-5 border flex flex-col gap-4 transition-all ${
-                    isOn
-                      ? 'border-emerald-500/45 bg-gradient-to-br from-emerald-500/10 via-cyan-500/5 to-transparent exa-glow-emerald'
-                      : 'border-slate-200 dark:border-slate-800 exa-card-soft'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-center gap-4">
-                      <button
-                        type="button"
-                        disabled={acBusy}
-                        onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.max(17, ac.temp - 1) })}
-                        className="w-12 h-12 rounded-xl exa-card font-extrabold text-2xl hover:border-cyan-500 cursor-pointer transition active:scale-95"
-                        aria-label="Turunkan suhu"
-                      >
-                        −
-                      </button>
-                      <div className="text-center min-w-[110px]">
-                        <div className="exa-mono text-4xl font-extrabold tracking-tight leading-none">
-                          {ac.mode === 'fan' ? 'FAN' : `${ac.temp}°C`}
-                        </div>
-                        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-1 capitalize">
-                          {ac.mode} • {ac.fan} fan
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={acBusy}
-                        onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.min(30, ac.temp + 1) })}
-                        className="w-12 h-12 rounded-xl exa-card font-extrabold text-2xl hover:border-cyan-500 cursor-pointer transition active:scale-95"
-                        aria-label="Naikkan suhu"
-                      >
-                        +
-                      </button>
-                    </div>
+              return layoutOrder.map((sec, secIdx) => {
+                if (sec === 'ac' && activeRemote.ac_protocol !== 'midea') {
+                  return null;
+                }
+                if (sec === 'history' && !(activeRemote.state?.history || []).length) {
+                  return null;
+                }
 
-                    <div className="flex flex-wrap gap-2">
+                const wrapHeader = editMode ? (
+                  <div className="flex items-center justify-between gap-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    <span className="flex items-center gap-1.5 cursor-grab">
+                      <i className="pi pi-bars text-cyan-500" />
+                      {sectionMeta[sec]}
+                    </span>
+                    <div className="flex items-center gap-1">
                       <Button
-                        label="ON"
-                        icon="pi pi-power-off"
-                        severity="success"
-                        loading={acBusy}
-                        onClick={() => handleSendAc({ power: true })}
+                        icon="pi pi-arrow-up"
+                        size="small"
+                        text
+                        disabled={secIdx === 0}
+                        onClick={() => void moveSection(sec, -1)}
                       />
                       <Button
-                        label="OFF"
-                        icon="pi pi-power-off"
-                        severity="danger"
-                        outlined
-                        loading={acBusy}
-                        onClick={() => handleSendAc({ power: false })}
+                        icon="pi pi-arrow-down"
+                        size="small"
+                        text
+                        disabled={secIdx === layoutOrder.length - 1}
+                        onClick={() => void moveSection(sec, 1)}
                       />
                     </div>
                   </div>
+                ) : null;
 
-                  <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Mode
-                      </span>
-                      {(['cool', 'auto', 'dry', 'fan'] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => handleSendAc({ power: true, mode: m })}
-                          className={`px-3 py-1 rounded-full text-xs font-bold border capitalize cursor-pointer transition ${
-                            ac.mode === m
-                              ? 'bg-cyan-500 text-slate-950 border-cyan-400'
-                              : 'border-slate-300 dark:border-slate-700 hover:border-cyan-500/60'
-                          }`}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Fan
-                      </span>
-                      {(['auto', 'low', 'med', 'high'] as const).map((f) => (
-                        <button
-                          key={f}
-                          type="button"
-                          onClick={() => handleSendAc({ power: true, fan: f })}
-                          className={`px-3 py-1 rounded-full text-xs font-bold border capitalize cursor-pointer transition ${
-                            ac.fan === f
-                              ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                              : 'border-slate-300 dark:border-slate-700 hover:border-emerald-500/60'
-                          }`}
-                        >
-                          {f}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Tactile Button Grid */}
-            <div
-              className="grid gap-3"
-              style={{ gridTemplateColumns: `repeat(${activeRemote.columns || 3}, minmax(0, 1fr))` }}
-            >
-              {activeRemote.buttons.map((b) => {
-                const isSignal = b.kind === 'ir' || b.kind === 'rf';
-                const isReady = isSignal ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0;
-                const isLast = Boolean(activeRemote.state?.last_button_id && b.id === activeRemote.state.last_button_id);
-                return (
-                  <div key={b.id} className="flex flex-col gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handlePress(b)}
-                      className={`relative rounded-2xl border p-3.5 min-h-[88px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-95 ${COLOR_STYLES[b.color || 'default']} ${
-                        !isReady ? 'border-dashed opacity-75' : ''
-                      } ${isLast ? 'ring-2 ring-cyan-400' : ''} ${firingBtnId === b.id ? 'scale-95 ring-2 ring-emerald-400' : ''}`}
-                    >
-                      {b.icon && <span className="text-xl leading-none">{b.icon}</span>}
-                      <span className="text-sm font-bold leading-tight text-center">{b.label}</span>
-                      <span className="exa-mono text-[10px] opacity-70">
-                        {b.kind === 'rf'
-                          ? b.code
-                            ? `RF${b.rf_freq !== '0' ? ` ${b.rf_freq}` : ''}`
-                            : 'RF belum'
-                          : b.kind === 'ir'
-                          ? b.code
-                            ? b.repeat > 1
-                              ? `IR ×${b.repeat}`
-                              : 'IR siap'
-                            : 'IR belum'
-                          : b.kind === 'dp'
-                          ? `DP ${b.dp_id}`
-                          : `Macro (${b.steps.length})`}
-                      </span>
-                    </button>
-
-                    {editMode && (
-                      <div className="flex gap-1">
-                        {isSignal && (
-                          <Button
-                            label={b.kind === 'rf' ? 'RF' : 'IR'}
-                            icon="pi pi-circle-fill"
-                            size="small"
-                            className="flex-1 text-xs py-1"
-                            onClick={() => openLearn(b)}
+                let content = null;
+                if (sec === 'status') {
+                  const ac = getAcState(activeRemote);
+                  content = (
+                    <div className="exa-card-soft px-4 py-3 flex flex-col gap-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Tag
+                            value={`Power: ${activeRemote.state?.power || 'OFF'}`}
+                            severity={activeRemote.state?.power === 'ON' ? 'success' : 'secondary'}
                           />
-                        )}
-                        <Button icon="pi pi-pencil" size="small" outlined className="py-1" onClick={() => openBtnModal(b)} />
-                        <Button icon="pi pi-times" size="small" severity="danger" text className="py-1" onClick={() => removeBtn(b)} />
+                          {activeRemote.ac_protocol === 'midea' && (
+                            <Tag
+                              value={`${ac.temp}°C • ${ac.mode.toUpperCase()} • Fan ${ac.fan}`}
+                              severity="info"
+                            />
+                          )}
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            {activeRemote.state?.last_label
+                              ? `Terakhir: ${activeRemote.state.last_icon ? `${activeRemote.state.last_icon} ` : ''}${activeRemote.state.last_label} • ${formatTime(activeRemote.state.updated_at)}${activeRemote.state.source === 'sync' ? ' (Sync)' : ''}`
+                              : 'Belum ada aksi'}
+                          </span>
+                        </div>
+                        <Button label="Sync UI" icon="pi pi-sync" size="small" text onClick={openSync} />
                       </div>
-                    )}
+
+                      {indicators.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                          {indicators.map((ind) => {
+                            const dot = ind.key === 'color' ? colorDotHex(ind.value) : null;
+                            const isActive =
+                              ind.type === 'toggle'
+                                ? ind.value.toUpperCase() === 'ON' || ind.value.toLowerCase() === 'play'
+                                : Boolean(ind.value && ind.value.toUpperCase() !== 'OFF');
+                            return (
+                              <button
+                                key={ind.key}
+                                type="button"
+                                onClick={openSync}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer transition ${
+                                  isActive
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                                    : 'exa-card text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                                }`}
+                              >
+                                {dot && (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-white/40"
+                                    style={{ backgroundColor: dot }}
+                                  />
+                                )}
+                                {!dot && ind.icon && <span>{ind.icon}</span>}
+                                <span>{ind.label}:</span>
+                                <span className="exa-mono font-bold">
+                                  {ind.value || ind.defaultValue || '-'}
+                                  {ind.value && ind.unit ? ind.unit : ''}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                } else if (sec === 'ac') {
+                  const ac = getAcState(activeRemote);
+                  const isOn = activeRemote.state?.power === 'ON';
+                  content = (
+                    <div
+                      className={`rounded-2xl p-5 border flex flex-col gap-4 transition-all ${
+                        isOn
+                          ? 'border-emerald-500/45 bg-gradient-to-br from-emerald-500/10 via-cyan-500/5 to-transparent exa-glow-emerald'
+                          : 'border-slate-200 dark:border-slate-800 exa-card-soft'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-4">
+                          <button
+                            type="button"
+                            disabled={acBusy}
+                            onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.max(17, ac.temp - 1) })}
+                            className="w-12 h-12 rounded-xl exa-card font-extrabold text-2xl hover:border-cyan-500 cursor-pointer transition active:scale-95"
+                            aria-label="Turunkan suhu"
+                          >
+                            −
+                          </button>
+                          <div className="text-center min-w-[110px]">
+                            <div className="exa-mono text-4xl font-extrabold tracking-tight leading-none">
+                              {ac.mode === 'fan' ? 'FAN' : `${ac.temp}°C`}
+                            </div>
+                            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-1 capitalize">
+                              {ac.mode} • {ac.fan} fan
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={acBusy}
+                            onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.min(30, ac.temp + 1) })}
+                            className="w-12 h-12 rounded-xl exa-card font-extrabold text-2xl hover:border-cyan-500 cursor-pointer transition active:scale-95"
+                            aria-label="Naikkan suhu"
+                          >
+                            +
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            label="ON"
+                            icon="pi pi-power-off"
+                            severity="success"
+                            loading={acBusy}
+                            onClick={() => handleSendAc({ power: true })}
+                          />
+                          <Button
+                            label="OFF"
+                            icon="pi pi-power-off"
+                            severity="danger"
+                            outlined
+                            loading={acBusy}
+                            onClick={() => handleSendAc({ power: false })}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Mode
+                          </span>
+                          {(['cool', 'auto', 'dry', 'fan'] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => handleSendAc({ power: true, mode: m })}
+                              className={`px-3 py-1 rounded-full text-xs font-bold border capitalize cursor-pointer transition ${
+                                ac.mode === m
+                                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                  : 'border-slate-300 dark:border-slate-700 hover:border-cyan-500/60'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Fan
+                          </span>
+                          {(['auto', 'low', 'med', 'high'] as const).map((f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => handleSendAc({ power: true, fan: f })}
+                              className={`px-3 py-1 rounded-full text-xs font-bold border capitalize cursor-pointer transition ${
+                                ac.fan === f
+                                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                  : 'border-slate-300 dark:border-slate-700 hover:border-emerald-500/60'
+                              }`}
+                            >
+                              {f}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                } else if (sec === 'buttons') {
+                  content = (
+                    <div
+                      className="grid gap-3"
+                      style={{ gridTemplateColumns: `repeat(${activeRemote.columns || 3}, minmax(0, 1fr))` }}
+                    >
+                      {activeRemote.buttons.map((b) => {
+                        const isSignal = b.kind === 'ir' || b.kind === 'rf';
+                        const isReady = isSignal ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0;
+                        const isLast = Boolean(activeRemote.state?.last_button_id && b.id === activeRemote.state.last_button_id);
+                        const badge = getButtonBadgeValue(activeRemote, b);
+                        const spanClass = b.span === 2 ? 'col-span-2' : '';
+                        return (
+                          <div
+                            key={b.id}
+                            draggable={editMode}
+                            onDragStart={() => setDragBtnId(b.id)}
+                            onDragOver={(e) => {
+                              if (editMode) {
+                                e.preventDefault();
+                              }
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void handleDropButton(b.id);
+                            }}
+                            className={`flex flex-col gap-1.5 ${spanClass} ${dragBtnId === b.id ? 'opacity-50' : ''}`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handlePress(b)}
+                              className={`relative rounded-2xl border p-3.5 min-h-[92px] flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-95 ${COLOR_STYLES[b.color || 'default']} ${
+                                !isReady ? 'border-dashed opacity-75' : ''
+                              } ${isLast ? 'ring-2 ring-cyan-400' : ''} ${firingBtnId === b.id ? 'scale-95 ring-2 ring-emerald-400' : ''} ${badge?.active ? 'shadow-[0_0_0_1px_rgba(16,185,129,0.55)]' : ''}`}
+                            >
+                              {badge && (
+                                <span
+                                  className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase ${
+                                    badge.active
+                                      ? 'bg-emerald-500 text-slate-950'
+                                      : 'bg-slate-900/20 dark:bg-white/10 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {badge.text}
+                                </span>
+                              )}
+                              {b.icon && <span className="text-xl leading-none">{b.icon}</span>}
+                              <span className="text-sm font-bold leading-tight text-center">{b.label}</span>
+                              <span className="exa-mono text-[10px] opacity-70">
+                                {b.kind === 'rf'
+                                  ? b.code
+                                    ? `RF${b.rf_freq !== '0' ? ` ${b.rf_freq}` : ''}`
+                                    : 'RF belum'
+                                  : b.kind === 'ir'
+                                  ? b.code
+                                    ? b.repeat > 1
+                                      ? `IR ×${b.repeat}`
+                                      : 'IR siap'
+                                    : 'IR belum'
+                                  : b.kind === 'dp'
+                                  ? `DP ${b.dp_id}`
+                                  : `Macro (${b.steps.length})`}
+                              </span>
+                            </button>
+
+                            {editMode && (
+                              <div className="flex gap-1">
+                                {isSignal && (
+                                  <Button
+                                    label={b.kind === 'rf' ? 'RF' : 'IR'}
+                                    icon="pi pi-circle-fill"
+                                    size="small"
+                                    className="flex-1 text-xs py-1"
+                                    onClick={() => openLearn(b)}
+                                  />
+                                )}
+                                <Button icon="pi pi-pencil" size="small" outlined className="py-1" onClick={() => openBtnModal(b)} />
+                                <Button icon="pi pi-times" size="small" severity="danger" text className="py-1" onClick={() => removeBtn(b)} />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                } else if (sec === 'history') {
+                  content = (
+                    <div className="exa-card-soft p-3.5 flex flex-col gap-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Riwayat Terakhir</p>
+                      <div className="flex flex-wrap gap-2">
+                        {(activeRemote.state?.history || []).slice(0, 8).map((h) => (
+                          <span
+                            key={`${h.at}-${h.label}-${h.source}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg exa-card text-[11px] exa-mono"
+                          >
+                            {h.icon && <span>{h.icon}</span>}
+                            <span>{h.label}</span>
+                            {h.source === 'sync' && <span className="text-amber-500">[sync]</span>}
+                            <span className="text-slate-400">{formatTime(h.at)}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={sec}
+                    draggable={editMode}
+                    onDragStart={() => setDragSection(sec)}
+                    onDragOver={(e) => {
+                      if (editMode) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      void handleDropSection(sec);
+                    }}
+                    className={`flex flex-col gap-1.5 rounded-2xl transition-all ${
+                      editMode ? 'p-2 border border-dashed border-cyan-500/35 bg-cyan-500/[0.03]' : ''
+                    } ${dragSection === sec ? 'opacity-50' : ''}`}
+                  >
+                    {wrapHeader}
+                    {content}
                   </div>
                 );
-              })}
-            </div>
+              });
+            })()}
 
             {editMode && (
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -1016,21 +1320,123 @@ export default function Remotes() {
           )}
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1">
-              <label className="text-xs font-bold">Update Power</label>
+              <label className="text-xs font-bold">Lebar Tombol</label>
               <Dropdown
-                value={btnStatePower}
+                value={btnSpan}
                 options={[
-                  { label: 'Jangan ubah', value: '' },
-                  { label: 'Set ON', value: 'ON' },
-                  { label: 'Set OFF', value: 'OFF' },
-                  { label: 'Toggle', value: 'TOGGLE' },
+                  { label: 'Normal (1 kolom)', value: 1 },
+                  { label: 'Lebar (2 kolom)', value: 2 },
                 ]}
-                onChange={(e) => setBtnStatePower(e.value)}
+                onChange={(e) => setBtnSpan(e.value)}
               />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-xs font-bold">Label Mode</label>
-              <InputText value={btnStateMode} onChange={(e) => setBtnStateMode(e.target.value)} placeholder="Speed 2 / 24°C" />
+              <label className="text-xs font-bold">Template Status Cepat</label>
+              <Dropdown
+                value={btnPresetKey}
+                placeholder="Pilih preset..."
+                options={BUTTON_STATE_PRESETS.map((p) => ({ label: p.label, value: p.key }))}
+                onChange={(e) => applyPreset(e.value)}
+              />
+            </div>
+          </div>
+
+          <div className="exa-card-soft p-3 flex flex-col gap-3">
+            <p className="text-xs font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+              Tracking Status Real Tombol
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">Tipe Status</label>
+                <Dropdown
+                  value={btnStateType}
+                  options={[
+                    { label: 'Tanpa status (none)', value: 'none' },
+                    { label: 'Toggle ON / OFF', value: 'toggle' },
+                    { label: 'Set Nilai Tetap (value)', value: 'value' },
+                    { label: 'Putar Pilihan (cycle)', value: 'cycle' },
+                    { label: 'Angka ± Step (step)', value: 'step' },
+                  ]}
+                  onChange={(e) => setBtnStateType(e.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">State Key (grup)</label>
+                <InputText
+                  value={btnStateKey}
+                  onChange={(e) => setBtnStateKey(e.target.value)}
+                  placeholder="ai / led / color / temp"
+                  className="exa-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {btnStateType !== 'none' && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-bold">Label Indikator</label>
+                  <InputText value={btnStateLabel} onChange={(e) => setBtnStateLabel(e.target.value)} placeholder="AI / LED / Warna" />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-bold">Nilai Default</label>
+                  <InputText value={btnStateDefault} onChange={(e) => setBtnStateDefault(e.target.value)} placeholder="OFF / ON / Warm / 25" />
+                </div>
+              </div>
+            )}
+
+            {btnStateType === 'value' && (
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">Nilai Saat Ditekan</label>
+                <InputText value={btnStateValue} onChange={(e) => setBtnStateValue(e.target.value)} placeholder="Merah / Cool / Terbuka" />
+              </div>
+            )}
+
+            {btnStateType === 'cycle' && (
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">Daftar Pilihan (pisahkan koma)</label>
+                <InputText value={btnStateOptions} onChange={(e) => setBtnStateOptions(e.target.value)} placeholder="Auto, Low, Med, High" />
+              </div>
+            )}
+
+            {btnStateType === 'step' && (
+              <div className="grid grid-cols-4 gap-2">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold">Min</label>
+                  <InputNumber value={btnStateMin} onValueChange={(e) => setBtnStateMin(e.value ?? 0)} />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold">Max</label>
+                  <InputNumber value={btnStateMax} onValueChange={(e) => setBtnStateMax(e.value ?? 100)} />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold">Step</label>
+                  <InputNumber value={btnStateStep} onValueChange={(e) => setBtnStateStep(e.value ?? 1)} />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold">Unit</label>
+                  <InputText value={btnStateUnit} onChange={(e) => setBtnStateUnit(e.target.value)} placeholder="°C / %" />
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">Update Power</label>
+                <Dropdown
+                  value={btnStatePower}
+                  options={[
+                    { label: 'Jangan ubah', value: '' },
+                    { label: 'Set ON', value: 'ON' },
+                    { label: 'Set OFF', value: 'OFF' },
+                    { label: 'Toggle', value: 'TOGGLE' },
+                  ]}
+                  onChange={(e) => setBtnStatePower(e.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-bold">Label Mode</label>
+                <InputText value={btnStateMode} onChange={(e) => setBtnStateMode(e.target.value)} placeholder="Speed 2 / 24°C" />
+              </div>
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -1042,10 +1448,10 @@ export default function Remotes() {
 
       {/* Dialog: Manual Sync UI */}
       <Dialog
-        header="Sync Status UI (Tanpa Kirim IR)"
+        header="Sync Status Real (Tanpa Kirim IR)"
         visible={showSyncDlg}
         onHide={() => setShowSyncDlg(false)}
-        className="w-full max-w-md"
+        className="w-full max-w-lg"
       >
         <form onSubmit={saveSync} className="flex flex-col gap-3">
           <div className="grid grid-cols-2 gap-3">
@@ -1066,32 +1472,113 @@ export default function Remotes() {
               <InputText value={syncMode} onChange={(e) => setSyncMode(e.target.value)} />
             </div>
           </div>
-          <div className="flex flex-col gap-1">
-            <label className="text-xs font-bold">Tombol Terakhir</label>
-            <Dropdown
-              value={syncBtnId}
-              options={[
-                { label: '— Tidak dipilih —', value: '' },
-                ...(activeRemote?.buttons.map((b) => ({ label: b.label, value: b.id })) || []),
-              ]}
-              onChange={(e) => setSyncBtnId(e.value)}
-            />
-          </div>
-          <div className="exa-card-soft p-3 flex flex-col gap-1.5">
-            <p className="text-xs font-bold text-slate-500">Riwayat Terakhir</p>
-            {(activeRemote?.state?.history || []).slice(0, 5).map((h) => (
-              <div key={`${h.at}-${h.label}-${h.source}`} className="flex items-center justify-between text-xs">
-                <span className="truncate">
-                  {h.icon ? `${h.icon} ` : ''}
-                  {h.label}
-                  {h.source === 'sync' ? ' [sync]' : ''}
-                </span>
-                <span className="exa-mono text-[11px] text-slate-500">{formatTime(h.at)}</span>
+
+          {activeRemote?.ac_protocol === 'midea' && (
+            <div className="exa-card-soft p-3 flex flex-col gap-2">
+              <p className="text-xs font-bold text-cyan-600 dark:text-cyan-400">Koreksi Suhu &amp; Mode AC</p>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold">Suhu (°C)</label>
+                  <InputNumber
+                    value={syncAc.temp}
+                    min={17}
+                    max={30}
+                    onValueChange={(e) => setSyncAc({ ...syncAc, temp: Math.min(30, Math.max(17, e.value || 25)) })}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold">Mode</label>
+                  <Dropdown
+                    value={syncAc.mode}
+                    options={['cool', 'auto', 'dry', 'fan'].map((m) => ({ label: m.toUpperCase(), value: m }))}
+                    onChange={(e) => setSyncAc({ ...syncAc, mode: e.value })}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-bold">Fan</label>
+                  <Dropdown
+                    value={syncAc.fan}
+                    options={['auto', 'low', 'med', 'high'].map((f) => ({ label: f.toUpperCase(), value: f }))}
+                    onChange={(e) => setSyncAc({ ...syncAc, fan: e.value })}
+                  />
+                </div>
               </div>
-            ))}
-          </div>
+            </div>
+          )}
+
+          {activeRemote && getTrackedIndicators(activeRemote).length > 0 && (
+            <div className="exa-card-soft p-3 flex flex-col gap-2.5">
+              <p className="text-xs font-bold text-slate-500">Status Real Tiap Tombol</p>
+              {getTrackedIndicators(activeRemote).map((ind) => {
+                const cur = syncValues[ind.key] ?? ind.defaultValue ?? '';
+                if (ind.type === 'toggle') {
+                  const checked = cur.toUpperCase() === 'ON' || cur.toLowerCase() === 'play';
+                  return (
+                    <div key={ind.key} className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold">
+                        {ind.icon ? `${ind.icon} ` : ''}
+                        {ind.label}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="exa-mono text-xs text-slate-500">{checked ? 'ON' : 'OFF'}</span>
+                        <InputSwitch
+                          checked={checked}
+                          onChange={(e) =>
+                            setSyncValues({ ...syncValues, [ind.key]: e.value ? 'ON' : 'OFF' })
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+                if (ind.options.length > 0) {
+                  return (
+                    <div key={ind.key} className="flex flex-col gap-1">
+                      <span className="text-xs font-bold">
+                        {ind.icon ? `${ind.icon} ` : ''}
+                        {ind.label}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ind.options.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => setSyncValues({ ...syncValues, [ind.key]: opt })}
+                            className={`px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
+                              cur.toLowerCase() === opt.toLowerCase()
+                                ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                : 'border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={ind.key} className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">
+                      {ind.icon ? `${ind.icon} ` : ''}
+                      {ind.label} {ind.unit ? `(${ind.unit})` : ''}
+                    </span>
+                    <InputText
+                      value={cur}
+                      onChange={(e) => setSyncValues({ ...syncValues, [ind.key]: e.target.value })}
+                      className="w-28 exa-mono text-xs"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           <div className="flex justify-between gap-2 pt-2">
-            <Button type="button" label="Reset" severity="danger" text onClick={resetSync} />
+            <div className="flex gap-1">
+              <Button type="button" label="Reset Default" severity="warning" text onClick={resetSyncDefaults} />
+              <Button type="button" label="Kosongkan" severity="danger" text onClick={resetSync} />
+            </div>
             <div className="flex gap-2">
               <Button type="button" label="Batal" text onClick={() => setShowSyncDlg(false)} />
               <Button type="submit" label="Simpan" icon="pi pi-check" />

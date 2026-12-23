@@ -49,8 +49,33 @@ fn default_columns() -> u8 {
     3
 }
 
+fn default_span() -> u8 {
+    1
+}
+
+pub const DEFAULT_LAYOUT: &[&str] = &["status", "ac", "buttons", "history"];
+
+fn default_layout() -> Vec<String> {
+    DEFAULT_LAYOUT.iter().map(|s| s.to_string()).collect()
+}
+
 fn default_version() -> String {
     "3.3".to_string()
+}
+
+fn slugify_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_us = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    out.trim_matches('_').to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +143,28 @@ pub struct Button {
     #[serde(default)]
     pub state_mode: String,
     #[serde(default)]
+    pub state_type: String,
+    #[serde(default)]
+    pub state_key: String,
+    #[serde(default)]
+    pub state_label: String,
+    #[serde(default)]
+    pub state_value: String,
+    #[serde(default)]
+    pub state_default: String,
+    #[serde(default)]
+    pub state_options: Vec<String>,
+    #[serde(default)]
+    pub state_min: i32,
+    #[serde(default)]
+    pub state_max: i32,
+    #[serde(default)]
+    pub state_step: i32,
+    #[serde(default)]
+    pub state_unit: String,
+    #[serde(default = "default_span")]
+    pub span: u8,
+    #[serde(default)]
     pub notes: String,
 }
 
@@ -159,6 +206,8 @@ pub struct RemoteState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ac: Option<AcState>,
     #[serde(default)]
+    pub values: HashMap<String, String>,
+    #[serde(default)]
     pub updated_at: String,
     #[serde(default)]
     pub source: String,
@@ -183,6 +232,8 @@ pub struct Remote {
     pub notes: String,
     #[serde(default)]
     pub buttons: Vec<Button>,
+    #[serde(default = "default_layout")]
+    pub layout: Vec<String>,
     #[serde(default)]
     pub state: RemoteState,
     #[serde(default)]
@@ -216,6 +267,182 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", &raw[..8])
 }
 
+fn infer_button_state_defaults(b: &mut Button) {
+    let lbl = b.label.trim().to_ascii_lowercase();
+    let set_toggle = |b: &mut Button, key: &str, label: &str, def: &str| {
+        b.state_type = "toggle".to_string();
+        if b.state_key.is_empty() {
+            b.state_key = key.to_string();
+        }
+        if b.state_label.is_empty() {
+            b.state_label = label.to_string();
+        }
+        if b.state_default.is_empty() {
+            b.state_default = def.to_string();
+        }
+    };
+    let set_step = |b: &mut Button, key: &str, label: &str, min: i32, max: i32, step: i32, unit: &str, def: &str| {
+        b.state_type = "step".to_string();
+        if b.state_key.is_empty() {
+            b.state_key = key.to_string();
+        }
+        if b.state_label.is_empty() {
+            b.state_label = label.to_string();
+        }
+        if b.state_max <= b.state_min {
+            b.state_min = min;
+            b.state_max = max;
+        }
+        if b.state_step == 0 {
+            b.state_step = step;
+        }
+        if b.state_unit.is_empty() {
+            b.state_unit = unit.to_string();
+        }
+        if b.state_default.is_empty() {
+            b.state_default = def.to_string();
+        }
+    };
+    let set_value = |b: &mut Button, key: &str, label: &str, val: &str, def: &str| {
+        b.state_type = "value".to_string();
+        if b.state_key.is_empty() {
+            b.state_key = key.to_string();
+        }
+        if b.state_label.is_empty() {
+            b.state_label = label.to_string();
+        }
+        if b.state_value.is_empty() {
+            b.state_value = val.to_string();
+        }
+        if b.state_default.is_empty() {
+            b.state_default = def.to_string();
+        }
+    };
+    let set_cycle = |b: &mut Button, key: &str, label: &str, opts: &[&str], def: &str| {
+        b.state_type = "cycle".to_string();
+        if b.state_key.is_empty() {
+            b.state_key = key.to_string();
+        }
+        if b.state_label.is_empty() {
+            b.state_label = label.to_string();
+        }
+        if b.state_options.is_empty() {
+            b.state_options = opts.iter().map(|s| s.to_string()).collect();
+        }
+        if b.state_default.is_empty() {
+            b.state_default = def.to_string();
+        }
+    };
+
+    if matches!(lbl.as_str(), "on / off" | "on/off" | "power" | "play/pause") {
+        if lbl == "play/pause" {
+            set_toggle(b, "playback", "Playback", "Pause");
+        } else {
+            set_toggle(b, "power", "Power", "OFF");
+            if b.state_power.is_empty() {
+                b.state_power = "TOGGLE".to_string();
+            }
+        }
+        return;
+    }
+    if lbl == "on" {
+        set_value(b, "power", "Power", "ON", "OFF");
+        if b.state_power.is_empty() {
+            b.state_power = "ON".to_string();
+        }
+        return;
+    }
+    if lbl == "off" {
+        set_value(b, "power", "Power", "OFF", "OFF");
+        if b.state_power.is_empty() {
+            b.state_power = "OFF".to_string();
+        }
+        return;
+    }
+    if matches!(
+        lbl.as_str(),
+        "ai" | "led" | "swing" | "sleep" | "turbo" | "mute" | "ionizer" | "child lock" | "eco"
+    ) {
+        let key = slugify_key(&lbl);
+        let def = if lbl == "led" { "ON" } else { "OFF" };
+        set_toggle(b, &key, &b.label.clone(), def);
+        return;
+    }
+    if matches!(lbl.as_str(), "suhu +" | "temp +") {
+        set_step(b, "temp", "Suhu", 17, 30, 1, "°C", "25");
+        return;
+    }
+    if matches!(lbl.as_str(), "suhu -" | "temp -") {
+        set_step(b, "temp", "Suhu", 17, 30, -1, "°C", "25");
+        return;
+    }
+    if matches!(lbl.as_str(), "terang +" | "bright +") {
+        set_step(b, "brightness", "Kecerahan", 0, 100, 20, "%", "80");
+        return;
+    }
+    if matches!(lbl.as_str(), "redup -" | "bright -") {
+        set_step(b, "brightness", "Kecerahan", 0, 100, -20, "%", "80");
+        return;
+    }
+    if lbl == "speed +" {
+        set_step(b, "speed", "Speed", 1, 5, 1, "Lvl", "1");
+        return;
+    }
+    if lbl == "speed -" {
+        set_step(b, "speed", "Speed", 1, 5, -1, "Lvl", "1");
+        return;
+    }
+    if lbl == "vol +" {
+        set_step(b, "volume", "Volume", 0, 100, 5, "%", "30");
+        return;
+    }
+    if lbl == "vol -" {
+        set_step(b, "volume", "Volume", 0, 100, -5, "%", "30");
+        return;
+    }
+    if matches!(
+        lbl.as_str(),
+        "warm" | "cool" | "merah" | "hijau" | "biru" | "ungu" | "putih" | "kuning" | "cyan" | "red" | "green" | "blue"
+    ) {
+        set_value(b, "color", "Warna", &b.label.clone(), "Warm");
+        return;
+    }
+    if lbl == "fan" {
+        set_cycle(b, "fan", "Fan", &["Auto", "Low", "Med", "High"], "Auto");
+        return;
+    }
+    if matches!(lbl.as_str(), "mode" | "speed / mode" | "mode lampu" | "mode angin") {
+        set_cycle(b, "mode", "Mode", &["Auto", "Normal", "Eco", "Turbo"], "Auto");
+        return;
+    }
+    if lbl == "timer" {
+        set_cycle(b, "timer", "Timer", &["OFF", "1 Jam", "2 Jam", "4 Jam", "8 Jam"], "OFF");
+        return;
+    }
+    if matches!(lbl.as_str(), "source" | "input") {
+        set_cycle(b, "source", "Source", &["HDMI 1", "HDMI 2", "AV", "BT"], "HDMI 1");
+        return;
+    }
+    if lbl == "eq" {
+        set_cycle(b, "eq", "EQ", &["Flat", "Bass", "Movie", "Music"], "Flat");
+        return;
+    }
+    if lbl == "buka" {
+        set_value(b, "curtain", "Gorden", "Terbuka", "Tertutup");
+        return;
+    }
+    if lbl == "tutup" {
+        set_value(b, "curtain", "Gorden", "Tertutup", "Tertutup");
+        return;
+    }
+    if lbl == "stop" {
+        set_value(b, "curtain", "Gorden", "Berhenti", "Tertutup");
+        return;
+    }
+
+    b.state_type = "none".to_string();
+}
+
 fn normalize_button(mut b: Button) -> Button {
     if b.id.trim().is_empty() {
         b.id = new_id("btn");
@@ -243,6 +470,48 @@ fn normalize_button(mut b: Button) -> Button {
         "ON" | "OFF" | "TOGGLE" => sp,
         _ => String::new(),
     };
+    b.span = b.span.clamp(1, 2);
+    b.state_type = b.state_type.trim().to_ascii_lowercase();
+    if b.state_type.is_empty() {
+        infer_button_state_defaults(&mut b);
+    } else if !matches!(
+        b.state_type.as_str(),
+        "none" | "toggle" | "cycle" | "value" | "step"
+    ) {
+        b.state_type = "none".to_string();
+    }
+    b.state_options = b
+        .state_options
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if b.state_type != "none" {
+        if b.state_key.trim().is_empty() {
+            let slug = slugify_key(&b.label);
+            b.state_key = if slug.is_empty() { b.id.clone() } else { slug };
+        } else {
+            b.state_key = slugify_key(&b.state_key);
+        }
+        if b.state_label.trim().is_empty() {
+            b.state_label = b.label.clone();
+        }
+        if b.state_type == "toggle" && b.state_default.trim().is_empty() {
+            b.state_default = "OFF".to_string();
+        }
+        if b.state_type == "cycle" && b.state_default.trim().is_empty() {
+            b.state_default = b.state_options.first().cloned().unwrap_or_default();
+        }
+        if b.state_type == "step" {
+            if b.state_max <= b.state_min {
+                b.state_min = 0;
+                b.state_max = 100;
+            }
+            if b.state_step == 0 {
+                b.state_step = 1;
+            }
+        }
+    }
     b
 }
 
@@ -262,6 +531,22 @@ fn normalize_ac(ac: AcState) -> AcState {
     }
 }
 
+fn sanitize_layout(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        let key = item.trim().to_ascii_lowercase();
+        if DEFAULT_LAYOUT.contains(&key.as_str()) && !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    for &sec in DEFAULT_LAYOUT {
+        if !out.iter().any(|x| x == sec) {
+            out.push(sec.to_string());
+        }
+    }
+    out
+}
+
 fn normalize_remote(mut r: Remote) -> Remote {
     r.columns = r.columns.clamp(1, 6);
     let acp = r.ac_protocol.trim().to_ascii_lowercase();
@@ -271,6 +556,7 @@ fn normalize_remote(mut r: Remote) -> Remote {
         String::new()
     };
     r.buttons = r.buttons.into_iter().map(normalize_button).collect();
+    r.layout = sanitize_layout(r.layout);
     r.state.power = match r.state.power.trim().to_ascii_uppercase().as_str() {
         "ON" => "ON".to_string(),
         "OFF" => "OFF".to_string(),
@@ -283,8 +569,8 @@ fn normalize_remote(mut r: Remote) -> Remote {
     r
 }
 
-fn template_buttons(key: &str) -> (u8, &'static str, &'static str, &'static str, &'static str, Vec<Button>) {
-    let mk = |label: &str, icon: &str, color: &str, kind: &str, sp: &str, sm: &str| Button {
+fn mk_btn(label: &str, icon: &str, color: &str, kind: &str, sp: &str, sm: &str) -> Button {
+    Button {
         id: new_id("btn"),
         label: label.to_string(),
         icon: icon.to_string(),
@@ -299,93 +585,169 @@ fn template_buttons(key: &str) -> (u8, &'static str, &'static str, &'static str,
         steps: Vec::new(),
         state_power: sp.to_string(),
         state_mode: sm.to_string(),
+        state_type: String::new(),
+        state_key: String::new(),
+        state_label: String::new(),
+        state_value: String::new(),
+        state_default: String::new(),
+        state_options: Vec::new(),
+        state_min: 0,
+        state_max: 0,
+        state_step: 0,
+        state_unit: String::new(),
+        span: 1,
         notes: String::new(),
-    };
+    }
+}
+
+fn template_buttons(key: &str) -> (u8, &'static str, &'static str, &'static str, &'static str, Vec<Button>) {
     match key {
-        "fan" => (
-            3,
-            "Kipas Angin",
-            "Power, Speed, Swing, Timer, Mode.",
-            "🌀",
-            "",
-            vec![
-                mk("Power", "⏻", "red", "ir", "TOGGLE", ""),
-                mk("Speed +", "▲", "blue", "ir", "", ""),
-                mk("Speed -", "▼", "blue", "ir", "", ""),
-                mk("Swing", "↔", "default", "ir", "", ""),
-                mk("Mode", "✦", "purple", "ir", "", ""),
-                mk("Timer", "⏱", "amber", "ir", "", ""),
-            ],
-        ),
+        "fan" => {
+            let mut pwr = mk_btn("Power", "⏻", "red", "ir", "TOGGLE", "");
+            pwr.span = 2;
+            (
+                3,
+                "Kipas Angin",
+                "Power, Speed 1–5, Swing, Mode Angin, dan Timer otomatis.",
+                "🌀",
+                "",
+                vec![
+                    pwr,
+                    mk_btn("Timer", "⏱", "amber", "ir", "", ""),
+                    mk_btn("Speed +", "▲", "blue", "ir", "", ""),
+                    mk_btn("Speed -", "▼", "blue", "ir", "", ""),
+                    mk_btn("Swing", "↔", "default", "ir", "", ""),
+                    mk_btn("Mode Angin", "✦", "purple", "ir", "", ""),
+                ],
+            )
+        }
         "led" => (
             3,
-            "Lampu / LED Strip",
-            "On/Off, Terang/Redup, dan pilihan warna dasar.",
+            "Lampu / LED Strip RGB",
+            "ON/OFF, Kecerahan ±20%, Mode Lampu, dan preset warna lengkap.",
             "💡",
             "",
             vec![
-                mk("ON", "☀", "green", "ir", "ON", ""),
-                mk("OFF", "⏻", "red", "ir", "OFF", ""),
-                mk("Mode", "✦", "purple", "ir", "", ""),
-                mk("Terang +", "+", "amber", "ir", "", ""),
-                mk("Redup -", "−", "default", "ir", "", ""),
-                mk("Warm", "●", "amber", "ir", "", "Warm"),
-                mk("Cool", "●", "blue", "ir", "", "Cool"),
-                mk("Merah", "●", "red", "ir", "", "Merah"),
-                mk("Hijau", "●", "green", "ir", "", "Hijau"),
+                mk_btn("ON", "☀", "green", "ir", "ON", ""),
+                mk_btn("OFF", "⏻", "red", "ir", "OFF", ""),
+                mk_btn("Mode Lampu", "✦", "purple", "ir", "", ""),
+                mk_btn("Terang +", "+", "amber", "ir", "", ""),
+                mk_btn("Redup -", "−", "default", "ir", "", ""),
+                mk_btn("Putih", "●", "default", "ir", "", "Putih"),
+                mk_btn("Warm", "●", "amber", "ir", "", "Warm"),
+                mk_btn("Cool", "●", "blue", "ir", "", "Cool"),
+                mk_btn("Merah", "●", "red", "ir", "", "Merah"),
+                mk_btn("Hijau", "●", "green", "ir", "", "Hijau"),
+                mk_btn("Biru", "●", "blue", "ir", "", "Biru"),
+                mk_btn("Ungu", "●", "purple", "ir", "", "Ungu"),
             ],
         ),
         "tv" => (
             3,
-            "TV / STB / Audio",
-            "Power, Volume, Channel, Navigasi arah, Mute, OK.",
+            "TV / STB / Projector",
+            "Power, Source HDMI, Mute, Volume ±5%, Channel & navigasi arah.",
             "📺",
             "",
             vec![
-                mk("Power", "⏻", "red", "ir", "TOGGLE", ""),
-                mk("Source", "⇄", "default", "ir", "", ""),
-                mk("Mute", "🔇", "amber", "ir", "", ""),
-                mk("Vol +", "🔊", "blue", "ir", "", ""),
-                mk("Up", "▲", "default", "ir", "", ""),
-                mk("CH +", "＋", "default", "ir", "", ""),
-                mk("Left", "◀", "default", "ir", "", ""),
-                mk("OK", "●", "green", "ir", "", ""),
-                mk("Right", "▶", "default", "ir", "", ""),
-                mk("Vol -", "🔉", "blue", "ir", "", ""),
-                mk("Down", "▼", "default", "ir", "", ""),
-                mk("CH -", "−", "default", "ir", "", ""),
-                mk("Back", "↩", "default", "ir", "", ""),
-                mk("Home", "⌂", "default", "ir", "", ""),
-                mk("Menu", "☰", "default", "ir", "", ""),
+                mk_btn("Power", "⏻", "red", "ir", "TOGGLE", ""),
+                mk_btn("Source", "⇄", "default", "ir", "", ""),
+                mk_btn("Mute", "🔇", "amber", "ir", "", ""),
+                mk_btn("Vol +", "🔊", "blue", "ir", "", ""),
+                mk_btn("Up", "▲", "default", "ir", "", ""),
+                mk_btn("CH +", "＋", "default", "ir", "", ""),
+                mk_btn("Left", "◀", "default", "ir", "", ""),
+                mk_btn("OK", "●", "green", "ir", "", ""),
+                mk_btn("Right", "▶", "default", "ir", "", ""),
+                mk_btn("Vol -", "🔉", "blue", "ir", "", ""),
+                mk_btn("Down", "▼", "default", "ir", "", ""),
+                mk_btn("CH -", "−", "default", "ir", "", ""),
+                mk_btn("Back", "↩", "default", "ir", "", ""),
+                mk_btn("Home", "⌂", "default", "ir", "", ""),
+                mk_btn("Menu", "☰", "default", "ir", "", ""),
+            ],
+        ),
+        "audio" => (
+            3,
+            "Speaker / Soundbar / Audio",
+            "Power, Source, EQ preset, Mute, Play/Pause, dan Volume ±5%.",
+            "🔊",
+            "",
+            vec![
+                mk_btn("Power", "⏻", "red", "ir", "TOGGLE", ""),
+                mk_btn("Source", "⇄", "blue", "ir", "", ""),
+                mk_btn("EQ", "🎚", "purple", "ir", "", ""),
+                mk_btn("Vol +", "🔊", "blue", "ir", "", ""),
+                mk_btn("Play/Pause", "⏯", "green", "ir", "", ""),
+                mk_btn("Vol -", "🔉", "blue", "ir", "", ""),
+                mk_btn("Mute", "🔇", "amber", "ir", "", ""),
             ],
         ),
         "ac" => (
             3,
-            "AC",
-            "Smart AC Midea (17°C–30°C ±1°C otomatis) + tombol tambahan.",
+            "AC (Smart Midea)",
+            "Smart AC Midea (17°C–30°C ±1°C otomatis) + toggle Swing, LED, AI, Sleep, Turbo.",
             "❄️",
             "midea",
             vec![
-                mk("Swing", "↕", "default", "ir", "", ""),
-                mk("LED", "💡", "amber", "ir", "", ""),
-                mk("AI", "✦", "purple", "ir", "", ""),
+                mk_btn("Swing", "↕", "default", "ir", "", ""),
+                mk_btn("LED", "💡", "amber", "ir", "", ""),
+                mk_btn("AI", "✦", "purple", "ir", "", ""),
+                mk_btn("Sleep", "🌙", "blue", "ir", "", ""),
+                mk_btn("Turbo", "⚡", "red", "ir", "", ""),
             ],
         ),
-        "rf_switch" => (
+        "air_purifier" => (
             3,
-            "Remote RF 433/315MHz",
-            "Tombol RF untuk saklar, kipas, gorden, atau stopkontak RF.",
-            "📻",
+            "Air Purifier / Humidifier",
+            "Power, Mode, Ionizer, Child Lock, LED indikator, dan Timer.",
+            "🍃",
             "",
             vec![
-                mk("ON", "☀", "green", "rf", "ON", ""),
-                mk("OFF", "⏻", "red", "rf", "OFF", ""),
-                mk("Tombol A", "A", "blue", "rf", "", ""),
-                mk("Tombol B", "B", "blue", "rf", "", ""),
-                mk("Tombol C", "C", "amber", "rf", "", ""),
-                mk("Tombol D", "D", "purple", "rf", "", ""),
+                mk_btn("Power", "⏻", "red", "ir", "TOGGLE", ""),
+                mk_btn("Mode", "✦", "blue", "ir", "", ""),
+                mk_btn("Timer", "⏱", "amber", "ir", "", ""),
+                mk_btn("Ionizer", "🫧", "green", "ir", "", ""),
+                mk_btn("Child Lock", "🔒", "purple", "ir", "", ""),
+                mk_btn("LED", "💡", "default", "ir", "", ""),
             ],
         ),
+        "curtain" => (
+            3,
+            "Gorden / Tirai Motorized RF",
+            "Kontrol Buka, Stop, Tutup dengan pelacakan posisi gorden.",
+            "🪟",
+            "",
+            vec![
+                mk_btn("Buka", "◀▶", "green", "rf", "", "Terbuka"),
+                mk_btn("Stop", "■", "amber", "rf", "", "Berhenti"),
+                mk_btn("Tutup", "▶◀", "blue", "rf", "", "Tertutup"),
+            ],
+        ),
+        "rf_switch" => {
+            let mk_ch = |name: &str, key: &str, color: &str| {
+                let mut b = mk_btn(name, key, color, "rf", "", "");
+                b.state_type = "toggle".to_string();
+                b.state_key = format!("ch_{}", key.to_ascii_lowercase());
+                b.state_label = name.to_string();
+                b.state_default = "OFF".to_string();
+                b
+            };
+            (
+                3,
+                "Saklar / Relay RF 433/315MHz",
+                "Master ON/OFF + 4 toggle channel (A–D) independen.",
+                "📻",
+                "",
+                vec![
+                    mk_btn("ON", "☀", "green", "rf", "ON", ""),
+                    mk_btn("OFF", "⏻", "red", "rf", "OFF", ""),
+                    mk_ch("Channel A", "A", "blue"),
+                    mk_ch("Channel B", "B", "blue"),
+                    mk_ch("Channel C", "C", "amber"),
+                    mk_ch("Channel D", "D", "purple"),
+                ],
+            )
+        }
         _ => (
             3,
             "Kosong",
@@ -398,7 +760,17 @@ fn template_buttons(key: &str) -> (u8, &'static str, &'static str, &'static str,
 }
 
 pub fn templates() -> Vec<TemplateSummary> {
-    let keys = ["empty", "fan", "led", "tv", "ac", "rf_switch"];
+    let keys = [
+        "empty",
+        "ac",
+        "led",
+        "fan",
+        "tv",
+        "audio",
+        "air_purifier",
+        "curtain",
+        "rf_switch",
+    ];
     keys.into_iter()
         .map(|k| {
             let (cols, label, desc, icon, _, btns) = template_buttons(k);
@@ -726,6 +1098,7 @@ impl Store {
                 .unwrap_or("")
                 .to_string(),
             buttons: tpl_buttons,
+            layout: default_layout(),
             state: RemoteState::default(),
             created_at: now_iso(),
         });
@@ -764,6 +1137,35 @@ impl Store {
         }
         if let Some(c) = payload.get("columns").and_then(Value::as_u64) {
             rem.columns = (c as u8).clamp(1, 6);
+        }
+        let cloned = rem.clone();
+        Self::write_atomic(&self.path, &guard)?;
+        Ok(Some(cloned))
+    }
+
+    pub fn update_remote_layout(
+        &self,
+        rem_id: &str,
+        layout: Option<Vec<String>>,
+        button_order: Option<Vec<String>>,
+    ) -> Result<Option<Remote>, String> {
+        let mut guard = self.inner.write().expect("store lock");
+        let Some(rem) = guard.remotes.iter_mut().find(|r| r.id == rem_id) else {
+            return Ok(None);
+        };
+        if let Some(raw_layout) = layout {
+            rem.layout = sanitize_layout(raw_layout);
+        }
+        if let Some(order) = button_order {
+            let mut reordered: Vec<Button> = Vec::with_capacity(rem.buttons.len());
+            let mut remaining: Vec<Button> = rem.buttons.clone();
+            for bid in order {
+                if let Some(pos) = remaining.iter().position(|b| b.id == bid) {
+                    reordered.push(remaining.remove(pos));
+                }
+            }
+            reordered.extend(remaining);
+            rem.buttons = reordered;
         }
         let cloned = rem.clone();
         Self::write_atomic(&self.path, &guard)?;
@@ -869,30 +1271,122 @@ impl Store {
             return Ok(None);
         };
         let now = now_iso();
-        rem.state.last_button_id = btn.id;
-        rem.state.last_label = btn.label;
-        rem.state.last_icon = btn.icon;
+        rem.state.last_button_id = btn.id.clone();
+        rem.state.last_label = btn.label.clone();
+        rem.state.last_icon = btn.icon.clone();
         match btn.state_power.as_str() {
-            "ON" => rem.state.power = "ON".to_string(),
-            "OFF" => rem.state.power = "OFF".to_string(),
+            "ON" => {
+                rem.state.power = "ON".to_string();
+                rem.state.values.insert("power".to_string(), "ON".to_string());
+            }
+            "OFF" => {
+                rem.state.power = "OFF".to_string();
+                rem.state.values.insert("power".to_string(), "OFF".to_string());
+            }
             "TOGGLE" => {
-                rem.state.power = if rem.state.power == "ON" {
-                    "OFF".to_string()
-                } else {
-                    "ON".to_string()
-                }
+                let next = if rem.state.power == "ON" { "OFF" } else { "ON" };
+                rem.state.power = next.to_string();
+                rem.state.values.insert("power".to_string(), next.to_string());
             }
             _ => {}
         }
         if !btn.state_mode.is_empty() {
-            rem.state.mode = btn.state_mode;
+            rem.state.mode = btn.state_mode.clone();
+        }
+        let mut derived_label: Option<String> = None;
+        if btn.state_type != "none" && !btn.state_key.is_empty() {
+            let cur = rem
+                .state
+                .values
+                .get(&btn.state_key)
+                .cloned()
+                .unwrap_or_else(|| btn.state_default.clone());
+            let next_val = match btn.state_type.as_str() {
+                "toggle" => {
+                    if btn.state_key == "power" {
+                        if rem.state.power.is_empty() {
+                            if cur.eq_ignore_ascii_case("ON") {
+                                "OFF".to_string()
+                            } else {
+                                "ON".to_string()
+                            }
+                        } else {
+                            rem.state.power.clone()
+                        }
+                    } else if cur.eq_ignore_ascii_case("ON") {
+                        "OFF".to_string()
+                    } else if cur.eq_ignore_ascii_case("Play") {
+                        "Pause".to_string()
+                    } else if cur.eq_ignore_ascii_case("Pause") {
+                        "Play".to_string()
+                    } else {
+                        "ON".to_string()
+                    }
+                }
+                "value" => {
+                    if btn.state_value.is_empty() {
+                        btn.label.clone()
+                    } else {
+                        btn.state_value.clone()
+                    }
+                }
+                "cycle" => {
+                    if btn.state_options.is_empty() {
+                        cur.clone()
+                    } else if let Some(idx) = btn
+                        .state_options
+                        .iter()
+                        .position(|o| o.eq_ignore_ascii_case(&cur))
+                    {
+                        btn.state_options[(idx + 1) % btn.state_options.len()].clone()
+                    } else {
+                        btn.state_options[0].clone()
+                    }
+                }
+                "step" => {
+                    let base: i32 = if btn.state_key == "temp" && rem.ac_protocol == "midea" {
+                        rem.state
+                            .ac
+                            .as_ref()
+                            .map(|a| a.temp)
+                            .or_else(|| cur.parse::<i32>().ok())
+                            .unwrap_or(25)
+                    } else {
+                        cur.parse::<i32>()
+                            .or_else(|_| btn.state_default.parse::<i32>())
+                            .unwrap_or(btn.state_min)
+                    };
+                    let step = if btn.state_step == 0 { 1 } else { btn.state_step };
+                    let next_num = (base + step).clamp(btn.state_min, btn.state_max);
+                    if btn.state_key == "temp" && rem.ac_protocol == "midea" {
+                        let ac = rem.state.ac.get_or_insert(AcState {
+                            temp: next_num,
+                            mode: "cool".to_string(),
+                            fan: "auto".to_string(),
+                        });
+                        ac.temp = next_num;
+                    }
+                    next_num.to_string()
+                }
+                _ => cur,
+            };
+            rem.state.values.insert(btn.state_key.clone(), next_val.clone());
+            if btn.state_key == "power" && matches!(next_val.as_str(), "ON" | "OFF") {
+                rem.state.power = next_val.clone();
+            }
+            let unit_suffix = if btn.state_unit.is_empty() {
+                String::new()
+            } else {
+                format!("{}", btn.state_unit)
+            };
+            derived_label = Some(format!("{}: {next_val}{unit_suffix}", btn.state_label));
         }
         rem.state.updated_at = now.clone();
         rem.state.source = "press".to_string();
         rem.state.history.insert(
             0,
             HistoryEntry {
-                label: rem.state.last_label.clone(),
+                label: derived_label.unwrap_or_else(|| rem.state.last_label.clone()),
                 icon: rem.state.last_icon.clone(),
                 power: rem.state.power.clone(),
                 mode: rem.state.mode.clone(),
@@ -921,6 +1415,63 @@ impl Store {
             Self::write_atomic(&self.path, &guard)?;
             return Ok(Some(cloned));
         }
+        if payload.get("reset_defaults").and_then(Value::as_bool) == Some(true) {
+            let mut next_vals: HashMap<String, String> = HashMap::new();
+            for b in &rem.buttons {
+                if b.state_type != "none" && !b.state_key.is_empty() && !b.state_default.is_empty() {
+                    next_vals
+                        .entry(b.state_key.clone())
+                        .or_insert_with(|| b.state_default.clone());
+                }
+            }
+            if let Some(p) = next_vals.get("power") {
+                if matches!(p.as_str(), "ON" | "OFF") {
+                    rem.state.power = p.clone();
+                }
+            } else {
+                rem.state.power = "OFF".to_string();
+            }
+            rem.state.values = next_vals;
+            if rem.ac_protocol == "midea" {
+                let def_temp = rem
+                    .state
+                    .values
+                    .get("temp")
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .unwrap_or(25);
+                let ac = normalize_ac(AcState {
+                    temp: def_temp,
+                    mode: "cool".to_string(),
+                    fan: "auto".to_string(),
+                });
+                rem.state.values.insert("temp".to_string(), ac.temp.to_string());
+                rem.state.values.insert("mode".to_string(), ac.mode.clone());
+                rem.state.values.insert("fan".to_string(), ac.fan.clone());
+                rem.state.ac = Some(ac);
+            }
+            rem.state.mode = "Default".to_string();
+            rem.state.last_label = "Reset ke Default".to_string();
+            rem.state.last_icon = "🔄".to_string();
+            rem.state.last_button_id.clear();
+            let now = now_iso();
+            rem.state.updated_at = now.clone();
+            rem.state.source = "sync".to_string();
+            rem.state.history.insert(
+                0,
+                HistoryEntry {
+                    label: "Reset ke Default".to_string(),
+                    icon: "🔄".to_string(),
+                    power: rem.state.power.clone(),
+                    mode: rem.state.mode.clone(),
+                    source: "sync".to_string(),
+                    at: now,
+                },
+            );
+            rem.state.history.truncate(8);
+            let cloned = rem.state.clone();
+            Self::write_atomic(&self.path, &guard)?;
+            return Ok(Some(cloned));
+        }
         if let Some(p) = payload.get("power").and_then(Value::as_str) {
             let up = p.trim().to_ascii_uppercase();
             rem.state.power = match up.as_str() {
@@ -928,9 +1479,52 @@ impl Store {
                 "OFF" => "OFF".to_string(),
                 _ => String::new(),
             };
+            if !rem.state.power.is_empty() {
+                rem.state
+                    .values
+                    .insert("power".to_string(), rem.state.power.clone());
+            }
         }
         if let Some(m) = payload.get("mode").and_then(Value::as_str) {
             rem.state.mode = m.trim().to_string();
+        }
+        if let Some(vals_obj) = payload.get("values").and_then(Value::as_object) {
+            for (k, v) in vals_obj {
+                let key = slugify_key(k);
+                if key.is_empty() {
+                    continue;
+                }
+                let val_str = v
+                    .as_str()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| v.to_string());
+                rem.state.values.insert(key.clone(), val_str.clone());
+                if key == "power" {
+                    let up = val_str.to_ascii_uppercase();
+                    if matches!(up.as_str(), "ON" | "OFF") {
+                        rem.state.power = up;
+                    }
+                }
+                if key == "temp" && rem.ac_protocol == "midea" {
+                    if let Ok(t) = val_str.parse::<i32>() {
+                        let ac = rem.state.ac.get_or_insert(AcState {
+                            temp: t.clamp(17, 30),
+                            mode: "cool".to_string(),
+                            fan: "auto".to_string(),
+                        });
+                        ac.temp = t.clamp(17, 30);
+                    }
+                }
+            }
+        }
+        if let Some(ac_val) = payload.get("ac") {
+            if let Ok(ac_raw) = serde_json::from_value::<AcState>(ac_val.clone()) {
+                let ac = normalize_ac(ac_raw);
+                rem.state.values.insert("temp".to_string(), ac.temp.to_string());
+                rem.state.values.insert("mode".to_string(), ac.mode.clone());
+                rem.state.values.insert("fan".to_string(), ac.fan.clone());
+                rem.state.ac = Some(ac);
+            }
         }
         if let Some(btn_id) = payload.get("button_id").and_then(Value::as_str) {
             let tid = btn_id.trim();
@@ -1005,12 +1599,17 @@ impl Store {
             rem.state.mode = label.clone();
             rem.state.last_label = label;
             rem.state.last_icon = "❄️".to_string();
+            rem.state.values.insert("power".to_string(), "ON".to_string());
         } else {
             rem.state.power = "OFF".to_string();
             rem.state.mode = "OFF".to_string();
             rem.state.last_label = "AC OFF".to_string();
             rem.state.last_icon = "⏻".to_string();
+            rem.state.values.insert("power".to_string(), "OFF".to_string());
         }
+        rem.state.values.insert("temp".to_string(), ac.temp.to_string());
+        rem.state.values.insert("mode".to_string(), ac.mode.clone());
+        rem.state.values.insert("fan".to_string(), ac.fan.clone());
         rem.state.last_button_id.clear();
         rem.state.ac = Some(ac);
         rem.state.updated_at = now.clone();
