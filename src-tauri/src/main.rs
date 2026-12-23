@@ -10,10 +10,21 @@ fn main() {
         .map(|(_, arg)| arg)
         .collect();
 
+    let start_minimized = filtered
+        .iter()
+        .skip(1)
+        .any(|arg| arg == "--minimized" || arg == "--autostart");
+    let cli_args: Vec<String> = filtered
+        .into_iter()
+        .enumerate()
+        .filter(|(i, arg)| *i == 0 || (arg != "--minimized" && arg != "--autostart"))
+        .map(|(_, arg)| arg)
+        .collect();
+
     // If user passes CLI arguments (`serve`, `secret`, `scan`, `--help`, `--version`), run headless CLI
-    if filtered.len() > 1 {
+    if cli_args.len() > 1 {
         let data_dir = exahome_core::cli::default_os_data_dir();
-        exahome_core::cli::run_cli_with_args(filtered, data_dir);
+        exahome_core::cli::run_cli_with_args(cli_args, data_dir);
         return;
     }
 
@@ -28,11 +39,11 @@ fn main() {
             .unwrap_or(false);
         if !has_display && !has_wayland {
             let data_dir = exahome_core::cli::default_os_data_dir();
-            let bin = filtered.into_iter().next().unwrap_or_else(|| "exahome".to_string());
+            let bin = cli_args.into_iter().next().unwrap_or_else(|| "exahome".to_string());
             exahome_core::cli::run_cli_with_args(vec![bin, "serve".to_string()], data_dir);
             return;
         }
     }
 
-    exahome_desktop_lib::run()
+    exahome_desktop_lib::run(start_minimized)
 }

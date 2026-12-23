@@ -157,6 +157,7 @@ export interface DesktopBootstrap {
   serverRunning: boolean;
   port: number;
   bindHost: string;
+  autostartEnabled?: boolean;
 }
 
 export interface ServerSettings {

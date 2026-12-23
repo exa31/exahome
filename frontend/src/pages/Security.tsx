@@ -31,6 +31,9 @@ export default function Security() {
   const [pinLockToggle, setPinLockToggle] = useState(desktopLockEnabled);
   const [pinSaving, setPinSaving] = useState(false);
 
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [lanUrl, setLanUrl] = useState('');
@@ -79,10 +82,40 @@ export default function Security() {
       }
       setLoading(false);
     });
+    if (desktop) {
+      void invokeDesktop<boolean>('get_autostart_enabled')
+        .then((enabled) => {
+          if (active) {
+            setAutostartEnabled(Boolean(enabled));
+          }
+        })
+        .catch(() => {
+          // ignore if unavailable
+        });
+    }
     return () => {
       active = false;
     };
-  }, []);
+  }, [desktop]);
+
+  const handleToggleAutostart = async (next: boolean) => {
+    setAutostartBusy(true);
+    try {
+      const saved = await invokeDesktop<boolean>('set_autostart_enabled', { enabled: next });
+      setAutostartEnabled(Boolean(saved));
+      notify(
+        saved ? 'success' : 'info',
+        saved ? 'Auto-Start Diaktifkan' : 'Auto-Start Dinonaktifkan',
+        saved
+          ? 'ExaHome akan otomatis berjalan di System Tray saat PC / Mac menyala.'
+          : 'ExaHome tidak akan berjalan otomatis saat login.',
+      );
+    } catch (err) {
+      notify('error', 'Gagal ubah Auto-Start', err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutostartBusy(false);
+    }
+  };
 
   const copyText = async (txt: string, label: string) => {
     try {
@@ -267,6 +300,22 @@ export default function Security() {
             />
           </div>
 
+          {desktop && (
+            <div className="flex items-center justify-between gap-2 exa-card-soft px-3.5 py-2.5">
+              <div>
+                <p className="text-sm font-semibold">Auto-Start saat PC / Mac Nyala</p>
+                <p className="text-xs text-slate-500">
+                  Otomatis jalankan ExaHome di System Tray saat PC / Mac dinyalakan ulang.
+                </p>
+              </div>
+              <InputSwitch
+                checked={autostartEnabled}
+                disabled={autostartBusy}
+                onChange={(e) => void handleToggleAutostart(Boolean(e.value))}
+              />
+            </div>
+          )}
+
           <Button
             label={desktop ? 'Simpan & Restart Server' : 'Simpan Pengaturan'}
             icon="pi pi-save"
@@ -301,6 +350,23 @@ export default function Security() {
                 <Button icon="pi pi-copy" size="small" text onClick={() => copyText(curlCmd, 'Contoh curl')} className="shrink-0" />
               </div>
               <code className="exa-mono text-[11px] break-all">{curlCmd}</code>
+            </div>
+
+            <div className="exa-card-soft p-3 flex flex-col gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-slate-500 font-semibold">Auto-Start Tunnel 24/7 (Opsional)</p>
+                <Button
+                  icon="pi pi-copy"
+                  size="small"
+                  text
+                  onClick={() => copyText('cloudflared service install <TOKEN>', 'Perintah Service Tunnel')}
+                  className="shrink-0"
+                />
+              </div>
+              <code className="exa-mono text-[11px] break-all">cloudflared service install &lt;TOKEN&gt;</code>
+              <p className="text-[11px] text-slate-500">
+                Pasang sebagai service OS agar Cloudflare Tunnel ikut otomatis hidup setelah PC mati / restart.
+              </p>
             </div>
 
             <Message

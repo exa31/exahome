@@ -7,8 +7,9 @@ use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, State, WindowEvent,
+    AppHandle, Manager, State, WindowEvent,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 struct DesktopState {
     handle: Arc<ServerHandle>,
@@ -29,11 +30,13 @@ struct DesktopBootstrap {
     server_running: bool,
     port: u16,
     bind_host: String,
+    autostart_enabled: bool,
 }
 
-fn build_bootstrap(st: &DesktopState) -> DesktopBootstrap {
+fn build_bootstrap(app: &AppHandle, st: &DesktopState) -> DesktopBootstrap {
     let port = *st.app_state.active_port.lock().expect("port lock");
     let bind_host = st.app_state.active_host.lock().expect("host lock").clone();
+    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     DesktopBootstrap {
         api_base_url: format!("http://127.0.0.1:{port}"),
         internal_token: st.internal_token.clone(),
@@ -43,16 +46,34 @@ fn build_bootstrap(st: &DesktopState) -> DesktopBootstrap {
         server_running: st.handle.is_running(),
         port,
         bind_host,
+        autostart_enabled,
     }
 }
 
 #[tauri::command]
-fn get_desktop_bootstrap(state: State<'_, DesktopState>) -> DesktopBootstrap {
-    build_bootstrap(&state)
+fn get_desktop_bootstrap(app: AppHandle, state: State<'_, DesktopState>) -> DesktopBootstrap {
+    build_bootstrap(&app, &state)
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| format!("Gagal mengaktifkan auto-start: {e}"))?;
+    } else {
+        mgr.disable().map_err(|e| format!("Gagal menonaktifkan auto-start: {e}"))?;
+    }
+    Ok(mgr.is_enabled().unwrap_or(enabled))
 }
 
 #[tauri::command]
 fn restart_http_server(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     bind_host: String,
     port: u16,
@@ -66,24 +87,24 @@ fn restart_http_server(
     state
         .runtime
         .block_on(async move { handle.restart(&bind_host, port).await })?;
-    Ok(build_bootstrap(&state))
+    Ok(build_bootstrap(&app, &state))
 }
 
 #[tauri::command]
-fn stop_http_server(state: State<'_, DesktopState>) -> DesktopBootstrap {
+fn stop_http_server(app: AppHandle, state: State<'_, DesktopState>) -> DesktopBootstrap {
     state.handle.stop();
-    build_bootstrap(&state)
+    build_bootstrap(&app, &state)
 }
 
 #[tauri::command]
-fn start_http_server(state: State<'_, DesktopState>) -> Result<DesktopBootstrap, String> {
+fn start_http_server(app: AppHandle, state: State<'_, DesktopState>) -> Result<DesktopBootstrap, String> {
     let settings = state.app_state.db.get_settings();
     let handle = state.handle.clone();
     let host = settings.bind_host.clone();
     let port = settings.port;
     let _guard = state.runtime.enter();
     handle.start(&host, port)?;
-    Ok(build_bootstrap(&state))
+    Ok(build_bootstrap(&app, &state))
 }
 
 fn resolve_data_dir(app: &tauri::App) -> PathBuf {
@@ -94,13 +115,25 @@ fn resolve_data_dir(app: &tauri::App) -> PathBuf {
     app.path().app_data_dir().unwrap_or(resolved)
 }
 
-pub fn run() {
+fn autostart_menu_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Auto-Start saat Login: Aktif"
+    } else {
+        "Auto-Start saat Login: Nonaktif"
+    }
+}
+
+pub fn run(start_minimized: bool) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("Failed to create Tokio runtime");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .setup(move |app| {
             let data_dir = resolve_data_dir(app);
             let store = Store::open(&data_dir).expect("Failed to open store.json");
@@ -117,7 +150,14 @@ pub fn run() {
                 let _ = handle.start(&settings.bind_host, settings.port);
             }
 
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
             let port_label = format!("Server Port: {}", settings.port);
+            let initial_autostart = app.autolaunch().is_enabled().unwrap_or(false);
             app.manage(DesktopState {
                 handle,
                 app_state,
@@ -129,17 +169,34 @@ pub fn run() {
             // System Tray icon (keeps server alive when window closes)
             let open_item = MenuItem::with_id(app, "open", "Buka ExaHome", true, None::<&str>)?;
             let status_item = MenuItem::with_id(app, "status", port_label, false, None::<&str>)?;
+            let autostart_item = MenuItem::with_id(
+                app,
+                "autostart",
+                autostart_menu_label(initial_autostart),
+                true,
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(app, "quit", "Keluar (Matikan Server)", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &status_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&open_item, &status_item, &autostart_item, &quit_item])?;
+            let autostart_item_handle = autostart_item.clone();
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("ExaHome — Smart Home Server")
-                .on_menu_event(|app, event| match event.id().as_ref() {
+                .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.set_focus();
+                        }
+                    }
+                    "autostart" => {
+                        let mgr = app.autolaunch();
+                        let currently = mgr.is_enabled().unwrap_or(false);
+                        let res = if currently { mgr.disable() } else { mgr.enable() };
+                        if res.is_ok() {
+                            let next = mgr.is_enabled().unwrap_or(!currently);
+                            let _ = autostart_item_handle.set_text(autostart_menu_label(next));
                         }
                     }
                     "quit" => {
@@ -181,6 +238,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_desktop_bootstrap,
+            get_autostart_enabled,
+            set_autostart_enabled,
             restart_http_server,
             stop_http_server,
             start_http_server
