@@ -50,6 +50,9 @@ const COLOR_STYLES: Record<ButtonColor, string> = {
   purple: 'border-violet-500/40 bg-violet-500/12 text-violet-800 dark:text-violet-200 hover:border-violet-400',
 };
 
+const VOLATILE_RESET_KEYS = new Set(['ai', 'sleep', 'turbo', 'eco', 'timer']);
+const isVolatileKey = (key: string): boolean => VOLATILE_RESET_KEYS.has(key.trim().toLowerCase());
+
 function formatTime(iso: string): string {
   if (!iso) {
     return '';
@@ -136,6 +139,7 @@ export default function Remotes() {
   const [btnReqKey, setBtnReqKey] = useState('power');
   const [btnReqVal, setBtnReqVal] = useState('ON');
   const [btnResetOnPowerOff, setBtnResetOnPowerOff] = useState(false);
+  const [btnResetTouched, setBtnResetTouched] = useState(false);
 
   const [showSyncDlg, setShowSyncDlg] = useState(false);
   const [syncPower, setSyncPower] = useState('');
@@ -359,6 +363,7 @@ export default function Remotes() {
       setBtnReqVal('ON');
     }
     setBtnResetOnPowerOff(Boolean(btn?.reset_on_power_off));
+    setBtnResetTouched(Boolean(btn));
     setShowBtnDlg(true);
   };
 
@@ -380,6 +385,9 @@ export default function Remotes() {
     setBtnStateUnit(preset.state_unit);
     if (preset.state_power !== undefined) {
       setBtnStatePower(preset.state_power);
+    }
+    if (!editingBtn && !btnResetTouched) {
+      setBtnResetOnPowerOff(isVolatileKey(preset.state_key));
     }
   };
 
@@ -418,7 +426,9 @@ export default function Remotes() {
       require_state_always: btnGuardMode === 'always',
       require_state_key: btnGuardMode === 'custom' ? btnReqKey.trim() : btnGuardMode === 'auto' ? '' : '',
       require_state_value: btnGuardMode === 'custom' ? btnReqVal.trim() || 'ON' : '',
-      reset_on_power_off: btnResetOnPowerOff,
+      ...(Boolean(editingBtn) || btnResetTouched
+        ? { reset_on_power_off: btnResetOnPowerOff }
+        : {}),
     };
     const res = editingBtn
       ? await homeApi.updateButton(activeRemote.id, editingBtn.id, payload)
@@ -1487,7 +1497,13 @@ export default function Remotes() {
                 <label className="text-xs font-bold">State Key (grup)</label>
                 <InputText
                   value={btnStateKey}
-                  onChange={(e) => setBtnStateKey(e.target.value)}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    setBtnStateKey(nextKey);
+                    if (!editingBtn && !btnResetTouched) {
+                      setBtnResetOnPowerOff(isVolatileKey(nextKey));
+                    }
+                  }}
                   placeholder="ai / led / color / temp"
                   className="exa-mono text-xs"
                 />
@@ -1572,7 +1588,10 @@ export default function Remotes() {
                 </div>
                 <InputSwitch
                   checked={btnResetOnPowerOff}
-                  onChange={(e) => setBtnResetOnPowerOff(Boolean(e.value))}
+                  onChange={(e) => {
+                    setBtnResetTouched(true);
+                    setBtnResetOnPowerOff(Boolean(e.value));
+                  }}
                 />
               </div>
             )}

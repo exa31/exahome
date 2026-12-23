@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use exahome_core::tuya::lan;
 use exahome_core::{AppState, Db, ServerHandle, Store};
@@ -17,6 +17,7 @@ struct DesktopState {
     internal_token: String,
     data_dir: PathBuf,
     runtime: tokio::runtime::Runtime,
+    autostart_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
 #[derive(Serialize)]
@@ -61,14 +62,22 @@ fn get_autostart_enabled(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+fn set_autostart_enabled(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    enabled: bool,
+) -> Result<bool, String> {
     let mgr = app.autolaunch();
     if enabled {
         mgr.enable().map_err(|e| format!("Gagal mengaktifkan auto-start: {e}"))?;
     } else {
         mgr.disable().map_err(|e| format!("Gagal menonaktifkan auto-start: {e}"))?;
     }
-    Ok(mgr.is_enabled().unwrap_or(enabled))
+    let actual = mgr.is_enabled().unwrap_or(enabled);
+    if let Some(item) = state.autostart_menu_item.lock().ok().and_then(|g| g.clone()) {
+        let _ = item.set_text(autostart_menu_label(actual));
+    }
+    Ok(actual)
 }
 
 #[tauri::command]
@@ -158,14 +167,6 @@ pub fn run(start_minimized: bool) {
 
             let port_label = format!("Server Port: {}", settings.port);
             let initial_autostart = app.autolaunch().is_enabled().unwrap_or(false);
-            app.manage(DesktopState {
-                handle,
-                app_state,
-                internal_token,
-                data_dir,
-                runtime,
-            });
-
             // System Tray icon (keeps server alive when window closes)
             let open_item = MenuItem::with_id(app, "open", "Buka ExaHome", true, None::<&str>)?;
             let status_item = MenuItem::with_id(app, "status", port_label, false, None::<&str>)?;
@@ -179,6 +180,15 @@ pub fn run(start_minimized: bool) {
             let quit_item = MenuItem::with_id(app, "quit", "Keluar (Matikan Server)", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &status_item, &autostart_item, &quit_item])?;
             let autostart_item_handle = autostart_item.clone();
+
+            app.manage(DesktopState {
+                handle,
+                app_state,
+                internal_token,
+                data_dir,
+                runtime,
+                autostart_menu_item: Mutex::new(Some(autostart_item)),
+            });
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -244,6 +254,23 @@ pub fn run(start_minimized: bool) {
             stop_http_server,
             start_http_server
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running ExaHome desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building ExaHome desktop application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                if !has_visible_windows {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
