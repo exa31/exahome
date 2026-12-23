@@ -17,6 +17,8 @@ type HmacSha256 = Hmac<Sha256>;
 pub const SESSION_COOKIE_NAME: &str = "exahome_session";
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 const RATE_MAX_FAILURES: usize = 10;
+const LOGIN_RATE_WINDOW: Duration = Duration::from_secs(300); // 5 minutes
+const LOGIN_MAX_FAILURES: usize = 5;
 const SESSION_MAX_AGE_SECS: u64 = 60 * 60 * 24 * 30; // 30 days
 
 #[derive(Debug, Clone)]
@@ -30,6 +32,7 @@ pub struct AuthContext {
 #[derive(Clone, Default)]
 pub struct RateLimiter {
     failures: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
+    login_failures: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
 }
 
 impl RateLimiter {
@@ -51,6 +54,27 @@ impl RateLimiter {
 
     pub fn reset(&self, ip: &str) {
         let mut map = self.failures.lock().expect("rate lock");
+        map.remove(ip);
+    }
+
+    pub fn is_login_limited(&self, ip: &str) -> bool {
+        let mut map = self.login_failures.lock().expect("login rate lock");
+        let now = Instant::now();
+        let entry = map.entry(ip.to_string()).or_default();
+        entry.retain(|t| now.duration_since(*t) < LOGIN_RATE_WINDOW);
+        entry.len() >= LOGIN_MAX_FAILURES
+    }
+
+    pub fn record_login_failure(&self, ip: &str) {
+        let mut map = self.login_failures.lock().expect("login rate lock");
+        let now = Instant::now();
+        let entry = map.entry(ip.to_string()).or_default();
+        entry.retain(|t| now.duration_since(*t) < LOGIN_RATE_WINDOW);
+        entry.push(now);
+    }
+
+    pub fn reset_login(&self, ip: &str) {
+        let mut map = self.login_failures.lock().expect("login rate lock");
         map.remove(ip);
     }
 }
@@ -239,10 +263,20 @@ pub fn verify_request(
         }
     }
 
-    // 4. Signed HttpOnly session cookie (API secrets only — never Master PIN)
+    // 4. Signed HttpOnly session cookie (API secrets or Master PIN session)
     if let Some(cookie_val) = extract_cookie(headers, SESSION_COOKIE_NAME) {
         if let Some(secret_id) = verify_session_cookie_value(cookie_key, &cookie_val) {
-            if let Some(sec) = db.get_active_secret_by_id(&secret_id) {
+            if secret_id == "__pin__" {
+                if db.has_pin() {
+                    rate_limiter.reset(client_ip);
+                    return AuthContext {
+                        authenticated: true,
+                        auth_status: "OK",
+                        secret_name: "Master PIN".to_string(),
+                        scope: "admin",
+                    };
+                }
+            } else if let Some(sec) = db.get_active_secret_by_id(&secret_id) {
                 rate_limiter.reset(client_ip);
                 let scope = match sec.scope.as_str() {
                     "admin" => "admin",

@@ -611,13 +611,17 @@ async fn api_auth_setup(
 
     state.db.mark_setup_completed();
 
-    let cookie_subject = state
-        .db
-        .list_secrets()
-        .into_iter()
-        .find(|s| s.revoked_at.is_none())
-        .map(|s| s.id)
-        .unwrap_or_default();
+    let cookie_subject = if state.db.has_pin() {
+        "__pin__".to_string()
+    } else {
+        state
+            .db
+            .list_secrets()
+            .into_iter()
+            .find(|s| s.revoked_at.is_none())
+            .map(|s| s.id)
+            .unwrap_or_default()
+    };
 
     let mut resp = Json(json!({
         "ok": true,
@@ -712,6 +716,8 @@ async fn api_update_pin(
 struct LoginBody {
     #[serde(default)]
     secret: String,
+    #[serde(default)]
+    pin: String,
 }
 
 async fn api_auth_login(
@@ -722,17 +728,22 @@ async fn api_auth_login(
 ) -> Response {
     let settings = state.db.get_settings();
     let (client_ip, _) = extract_client_ip(&headers, Some(peer), settings.trust_proxy_headers);
-    if state.rate_limiter.is_limited(&client_ip) {
+    if state.rate_limiter.is_login_limited(&client_ip) || state.rate_limiter.is_limited(&client_ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({ "ok": false, "error": "Terlalu banyak percobaan gagal. Coba lagi 1 menit." })),
+            Json(json!({ "ok": false, "error": "Terlalu banyak percobaan login gagal (maks 5x). Tunggu 5 menit sebelum mencoba lagi." })),
         )
             .into_response();
     }
-    let credential = body.secret.trim();
+    let credential = if !body.secret.trim().is_empty() {
+        body.secret.trim()
+    } else {
+        body.pin.trim()
+    };
 
     if let Some(sec) = state.db.verify_raw_secret(credential) {
         state.rate_limiter.reset(&client_ip);
+        state.rate_limiter.reset_login(&client_ip);
         let val = make_session_cookie_value(&state.cookie_key, &sec.id);
         let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
         let mut resp = Json(json!({
@@ -747,10 +758,28 @@ async fn api_auth_login(
         return resp;
     }
 
+    if state.db.verify_pin(credential) {
+        state.rate_limiter.reset(&client_ip);
+        state.rate_limiter.reset_login(&client_ip);
+        let val = make_session_cookie_value(&state.cookie_key, "__pin__");
+        let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
+        let mut resp = Json(json!({
+            "ok": true,
+            "secret_name": "Master PIN",
+            "scope": "admin",
+        }))
+        .into_response();
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, hv);
+        }
+        return resp;
+    }
+
     state.rate_limiter.record_failure(&client_ip);
+    state.rate_limiter.record_login_failure(&client_ip);
     (
         StatusCode::UNAUTHORIZED,
-        Json(json!({ "ok": false, "error": "Access Secret tidak valid. Login web/tunnel wajib menggunakan Access Secret (exh_...), bukan Master PIN." })),
+        Json(json!({ "ok": false, "error": "Secret atau PIN tidak valid." })),
     )
         .into_response()
 }
@@ -1848,28 +1877,27 @@ mod tests {
         assert!(db.has_pin());
         assert!(db.desktop_lock_enabled());
 
-        // 3. Web/tunnel login with valid Master PIN MUST be rejected (401)
-        let mut pin_login = HttpRequest::builder()
+        // 3. Login with wrong PIN -> 401
+        let mut bad_login = HttpRequest::builder()
             .method("POST")
             .uri("/api/v1/auth/login")
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"secret":"123456"}"#))
+            .body(Body::from(r#"{"secret":"999999"}"#))
             .unwrap();
-        pin_login
+        bad_login
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3334))));
         assert_eq!(
-            router.clone().oneshot(pin_login).await.unwrap().status(),
+            router.clone().oneshot(bad_login).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
 
-        // 4. Web/tunnel login with real Access Secret -> 200 + cookie works on /state
-        let (sec_meta, raw_secret) = db.create_secret("Web HP", "control").unwrap();
+        // 4. Login with valid Master PIN -> 200 + HttpOnly cookie works on /state
         let mut ok_login = HttpRequest::builder()
             .method("POST")
             .uri("/api/v1/auth/login")
             .header("content-type", "application/json")
-            .body(Body::from(format!(r#"{{"secret":"{raw_secret}"}}"#)))
+            .body(Body::from(r#"{"secret":"123456"}"#))
             .unwrap();
         ok_login
             .extensions_mut()
@@ -1900,8 +1928,8 @@ mod tests {
             StatusCode::OK
         );
 
-        // 5. Revoking the secret immediately invalidates its session cookie
-        db.revoke_secret(&sec_meta.id).unwrap();
+        // 5. Clearing PIN immediately invalidates its session cookie
+        db.set_pin(None, None, true).unwrap();
         let mut st_req2 = HttpRequest::builder()
             .uri("/api/v1/state")
             .header("cookie", &cookie)
@@ -1911,8 +1939,39 @@ mod tests {
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3337))));
         assert_eq!(
-            router.oneshot(st_req2).await.unwrap().status(),
+            router.clone().oneshot(st_req2).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
+        );
+
+        // 6. Strict login lockout: 5 failed attempts from one IP -> 6th returns 429
+        for _ in 0..5 {
+            let mut r = HttpRequest::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header("content-type", "application/json")
+                .header("cf-connecting-ip", "203.0.113.77")
+                .body(Body::from(r#"{"pin":"000000"}"#))
+                .unwrap();
+            r.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3338))));
+            assert_eq!(
+                router.clone().oneshot(r).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let mut locked = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header("content-type", "application/json")
+            .header("cf-connecting-ip", "203.0.113.77")
+            .body(Body::from(r#"{"pin":"000000"}"#))
+            .unwrap();
+        locked
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3339))));
+        assert_eq!(
+            router.oneshot(locked).await.unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
         );
     }
 

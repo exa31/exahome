@@ -49,7 +49,7 @@ export default function Unlock() {
                 Exa<span className="text-cyan-500 dark:text-cyan-400">Home</span>
               </h1>
               <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                Masukkan <strong>Access Secret</strong> (<code>exh_...</code>) untuk mengakses ExaHome lewat web atau tunnel.
+                Masukkan <strong>Access Secret</strong> (<code>exh_...</code>) atau <strong>Master PIN</strong> untuk mengakses ExaHome.
               </p>
             </div>
           </div>
@@ -57,7 +57,7 @@ export default function Unlock() {
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="unlockSecret" className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Access Secret
+                Secret atau Master PIN
               </label>
               <Password
                 inputId="unlockSecret"
@@ -65,7 +65,7 @@ export default function Unlock() {
                 onChange={(e) => setSecret(e.target.value)}
                 feedback={false}
                 toggleMask
-                placeholder="exh_..."
+                placeholder="exh_... atau PIN"
                 className="w-full"
                 inputClassName="w-full exa-mono"
                 autoFocus
@@ -84,7 +84,7 @@ export default function Unlock() {
           </form>
 
           <p className="text-xs text-center text-slate-500 dark:text-slate-400">
-            Master PIN hanya berlaku untuk kunci layar Desktop lokal. Setiap percobaan masuk dicatat ke <span className="exa-mono">Access Logs</span>.
+            Dilindungi anti brute-force (maks 5x gagal / 5 menit). Setiap percobaan masuk dicatat ke <span className="exa-mono">Access Logs</span>.
           </p>
         </div>
 
