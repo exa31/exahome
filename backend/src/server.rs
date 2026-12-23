@@ -1422,6 +1422,38 @@ async fn api_press_button(
             Json(json!({ "ok": false, "error": "Belum ada perangkat Tuya terdaftar." })),
         );
     };
+    if crate::store::is_midea_dynamic_button(&rem, &btn) {
+        let (next_power, next_ac) = crate::store::compute_next_midea_for_button(&rem, &btn);
+        let code = midea::encode_midea_ac(next_power, next_ac.temp, &next_ac.mode, &next_ac.fan);
+        let res = ir_rf::send_ir(&dev, &code, 1, 0, None).await;
+        if res.get("ok").and_then(Value::as_bool) != Some(true) {
+            return (StatusCode::BAD_REQUEST, Json(res));
+        }
+        maybe_save_ct(&state, &dev.id, dev.control_type, &res);
+        let remote_state = state
+            .store
+            .record_ac_state_with_button(
+                &id,
+                next_power,
+                next_ac.temp,
+                &next_ac.mode,
+                &next_ac.fan,
+                Some(&btn_id),
+            )
+            .ok()
+            .flatten();
+        state.broadcast_state("remote_state", Some(&id));
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "latency_ms": res.get("latency_ms"),
+                "remote_state": remote_state,
+                "ac": remote_state.as_ref().and_then(|s| s.ac.clone()),
+                "midea_dynamic": true,
+            })),
+        );
+    }
     let mut res = execute_button(&state, &rem, &btn, &dev, 0).await;
     let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
     if ok {
@@ -2614,5 +2646,224 @@ mod tests {
         let st_keep = store.record_remote_press(&rem.id, &pwr.id).unwrap().unwrap();
         assert_eq!(st_keep.power, "OFF");
         assert_eq!(st_keep.values.get("ai").map(String::as_str), Some("ON"));
+    }
+
+    #[tokio::test]
+    async fn midea_dynamic_buttons_step_incrementally_without_jumping() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let rem = store
+            .create_remote(&json!({ "name": "AC Real Backup", "template": "empty", "ac_protocol": "midea" }))
+            .unwrap();
+
+        let pwr = store
+            .upsert_button(
+                &rem.id,
+                &json!({ "label": "ON / OFF", "kind": "ir", "state_key": "power", "state_type": "toggle", "state_power": "TOGGLE" }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let suhu_up = store
+            .upsert_button(&rem.id, &json!({ "label": "Suhu +", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let suhu_down = store
+            .upsert_button(&rem.id, &json!({ "label": "Suhu -", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let mode_btn = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "Mode",
+                    "kind": "ir",
+                    "state_key": "mode",
+                    "state_type": "cycle",
+                    "state_default": "Auto",
+                    "state_options": ["Auto", "Normal", "Eco", "Turbo"]
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let fan_btn = store
+            .upsert_button(&rem.id, &json!({ "label": "Fan", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let swing_btn = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "Swing",
+                    "kind": "ir",
+                    "state_key": "swing",
+                    "state_type": "cycle",
+                    "state_default": "paling bawah",
+                    "state_options": ["Auto", "atas", "agak atas", "tengah", "agak bawah", "paling bawah"]
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let led_btn = store
+            .upsert_button(&rem.id, &json!({ "label": "LED", "kind": "ir" }), None)
+            .unwrap()
+            .unwrap();
+        let ai_btn = store
+            .upsert_button(
+                &rem.id,
+                &json!({
+                    "label": "AI",
+                    "kind": "ir",
+                    "state_key": "ai",
+                    "state_type": "toggle",
+                    "state_default": "OFF",
+                    "state_power": "TOGGLE"
+                }),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+
+        // Import/export triggers normalize_remote migration
+        let exported = store.export_remotes();
+        store.import_remotes(&exported, true).unwrap();
+        let r = store.snapshot().remotes.into_iter().next().unwrap();
+        let find_btn = |lbl: &str| r.buttons.iter().find(|b| b.label == lbl).unwrap().clone();
+
+        let n_pwr = find_btn("ON / OFF");
+        let n_up = find_btn("Suhu +");
+        let n_down = find_btn("Suhu -");
+        let n_mode = find_btn("Mode");
+        let n_fan = find_btn("Fan");
+        let n_swing = find_btn("Swing");
+        let n_led = find_btn("LED");
+        let n_ai = find_btn("AI");
+
+        // Mode options migrated; Swing custom options preserved
+        assert_eq!(n_mode.state_options, vec!["Cool", "Auto", "Dry", "Fan"]);
+        assert_eq!(n_mode.state_default, "Cool");
+        assert_eq!(
+            n_swing.state_options,
+            vec!["Auto", "atas", "agak atas", "tengah", "agak bawah", "paling bawah"]
+        );
+
+        // Dynamic button classification (AI with accidental state_power: "TOGGLE" stays raw 0xB9!)
+        assert!(crate::store::is_midea_dynamic_button(&r, &n_pwr));
+        assert!(crate::store::is_midea_dynamic_button(&r, &n_up));
+        assert!(crate::store::is_midea_dynamic_button(&r, &n_down));
+        assert!(crate::store::is_midea_dynamic_button(&r, &n_mode));
+        assert!(crate::store::is_midea_dynamic_button(&r, &n_fan));
+        assert!(!crate::store::is_midea_dynamic_button(&r, &n_swing));
+        assert!(!crate::store::is_midea_dynamic_button(&r, &n_led));
+        assert!(!crate::store::is_midea_dynamic_button(&r, &n_ai));
+        assert_eq!(n_ai.require_state_key, "power");
+        assert_eq!(n_ai.require_state_value, "ON");
+
+        // Seed initial state: OFF at 26°C Cool Auto
+        store
+            .sync_remote_state(
+                &r.id,
+                &json!({
+                    "power": "OFF",
+                    "ac": { "temp": 26, "mode": "cool", "fan": "auto" },
+                    "values": { "ai": "ON" }
+                }),
+            )
+            .unwrap();
+
+        // 1. ON / OFF from OFF -> real ON frame for 26°C Cool Auto (NOT OFF_FRAME)
+        let cur = store.get_remote(&r.id).unwrap();
+        let (p1, ac1) = crate::store::compute_next_midea_for_button(&cur, &n_pwr);
+        assert!(p1);
+        assert_eq!((ac1.temp, ac1.mode.as_str(), ac1.fan.as_str()), (26, "cool", "auto"));
+        assert_eq!(
+            midea::encode_midea_frame(p1, ac1.temp, &ac1.mode, &ac1.fan),
+            [0xB2, 0x4D, 0xBF, 0x40, 0xD0, 0x2F]
+        );
+        store
+            .record_ac_state_with_button(&r.id, p1, ac1.temp, &ac1.mode, &ac1.fan, Some(&n_pwr.id))
+            .unwrap();
+
+        // 2. Sequential Suhu +: 26 -> 27 (0x90) -> 28 (0x80)
+        let mut expected_up = [(27, 0x90u8), (28, 0x80u8)];
+        for (exp_t, exp_b4) in expected_up.iter_mut() {
+            let cur = store.get_remote(&r.id).unwrap();
+            let (p, ac) = crate::store::compute_next_midea_for_button(&cur, &n_up);
+            assert!(p);
+            assert_eq!(ac.temp, *exp_t);
+            let frame = midea::encode_midea_frame(p, ac.temp, &ac.mode, &ac.fan);
+            assert_eq!(frame[4], *exp_b4);
+            store
+                .record_ac_state_with_button(&r.id, p, ac.temp, &ac.mode, &ac.fan, Some(&n_up.id))
+                .unwrap();
+        }
+
+        // 3. Sequential Suhu -: 28 -> 27 (0x90) -> 26 (0xD0) -> 25 (0xC0)
+        for (exp_t, exp_b4) in [(27, 0x90u8), (26, 0xD0u8), (25, 0xC0u8)] {
+            let cur = store.get_remote(&r.id).unwrap();
+            let (p, ac) = crate::store::compute_next_midea_for_button(&cur, &n_down);
+            assert!(p);
+            assert_eq!(ac.temp, exp_t);
+            let frame = midea::encode_midea_frame(p, ac.temp, &ac.mode, &ac.fan);
+            assert_eq!(frame[4], exp_b4);
+            store
+                .record_ac_state_with_button(&r.id, p, ac.temp, &ac.mode, &ac.fan, Some(&n_down.id))
+                .unwrap();
+        }
+
+        // 4. Mode cycles cool -> auto -> dry -> fan -> cool
+        for exp_mode in ["auto", "dry", "fan", "cool"] {
+            let cur = store.get_remote(&r.id).unwrap();
+            let (p, ac) = crate::store::compute_next_midea_for_button(&cur, &n_mode);
+            assert!(p);
+            assert_eq!(ac.mode, exp_mode);
+            store
+                .record_ac_state_with_button(&r.id, p, ac.temp, &ac.mode, &ac.fan, Some(&n_mode.id))
+                .unwrap();
+        }
+
+        // Pressing Suhu + while in fan mode switches back to cool
+        store
+            .record_ac_state_with_button(&r.id, true, 25, "fan", "auto", Some(&n_mode.id))
+            .unwrap();
+        let cur = store.get_remote(&r.id).unwrap();
+        let (p_fan_up, ac_fan_up) = crate::store::compute_next_midea_for_button(&cur, &n_up);
+        assert!(p_fan_up);
+        assert_eq!(ac_fan_up.mode, "cool");
+        assert_eq!(ac_fan_up.temp, 26);
+        store
+            .record_ac_state_with_button(&r.id, p_fan_up, ac_fan_up.temp, &ac_fan_up.mode, &ac_fan_up.fan, Some(&n_up.id))
+            .unwrap();
+
+        // 5. Fan cycles auto -> low -> med -> high -> auto
+        for exp_fan in ["low", "med", "high", "auto"] {
+            let cur = store.get_remote(&r.id).unwrap();
+            let (p, ac) = crate::store::compute_next_midea_for_button(&cur, &n_fan);
+            assert!(p);
+            assert_eq!(ac.fan, exp_fan);
+            store
+                .record_ac_state_with_button(&r.id, p, ac.temp, &ac.mode, &ac.fan, Some(&n_fan.id))
+                .unwrap();
+        }
+
+        // 6. ON / OFF while ON -> OFF_FRAME + resets AI + sets last_button_id
+        let cur = store.get_remote(&r.id).unwrap();
+        let (p_off, ac_off) = crate::store::compute_next_midea_for_button(&cur, &n_pwr);
+        assert!(!p_off);
+        assert_eq!(
+            midea::encode_midea_frame(p_off, ac_off.temp, &ac_off.mode, &ac_off.fan),
+            [0xB2, 0x4D, 0x7B, 0x84, 0xE0, 0x1F]
+        );
+        let st_off = store
+            .record_ac_state_with_button(&r.id, p_off, ac_off.temp, &ac_off.mode, &ac_off.fan, Some(&n_pwr.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(st_off.power, "OFF");
+        assert_eq!(st_off.values.get("ai").map(String::as_str), Some("OFF"));
+        assert_eq!(st_off.last_button_id, n_pwr.id);
+
+        let _ = (pwr.id, suhu_up.id, suhu_down.id, mode_btn.id, fan_btn.id, swing_btn.id, led_btn.id, ai_btn.id);
     }
 }

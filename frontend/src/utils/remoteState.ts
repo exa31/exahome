@@ -410,16 +410,36 @@ export function getTrackedIndicators(rem: Remote): TrackedIndicator[] {
   return Array.from(map.values()).filter((ind) => ind.key !== 'power' && !(rem.ac_protocol === 'midea' && ['temp', 'mode', 'fan'].includes(ind.key)));
 }
 
+export function isMideaDynamicButton(rem: Remote, b: RemoteButton): boolean {
+  if (rem.ac_protocol !== 'midea' || b.kind !== 'ir') {
+    return false;
+  }
+  const key = (b.state_key || '').toLowerCase();
+  return isPowerButton(b) || key === 'temp' || key === 'mode' || key === 'fan';
+}
+
 export function getButtonBadgeValue(rem: Remote, b: RemoteButton): { text: string; active: boolean } | null {
   const stype = b.state_type || 'none';
   if (stype === 'none' || !b.state_key) {
     return null;
   }
   const vals = rem.state?.values || {};
-  const raw =
+  let raw =
     b.state_key === 'power'
       ? rem.state?.power || vals.power || b.state_default || 'OFF'
-      : vals[b.state_key] ?? b.state_default ?? '';
+      : vals[b.state_key] ?? '';
+  if (!raw && rem.ac_protocol === 'midea' && rem.state?.ac) {
+    if (b.state_key === 'temp') {
+      raw = String(rem.state.ac.temp);
+    } else if (b.state_key === 'mode') {
+      raw = rem.state.ac.mode;
+    } else if (b.state_key === 'fan') {
+      raw = rem.state.ac.fan;
+    }
+  }
+  if (!raw) {
+    raw = b.state_default ?? '';
+  }
   if (stype === 'value') {
     const match = Boolean(b.state_value && raw.toLowerCase() === b.state_value.toLowerCase());
     return match ? { text: 'AKTIF', active: true } : null;
@@ -432,7 +452,9 @@ export function getButtonBadgeValue(rem: Remote, b: RemoteButton): { text: strin
     const text = raw ? `${raw}${b.state_unit || ''}` : `${b.state_default || b.state_min || 0}${b.state_unit || ''}`;
     return { text, active: false };
   }
-  return raw ? { text: raw, active: raw.toUpperCase() !== 'OFF' } : null;
+  const matchedOpt = (b.state_options || []).find((o) => o.toLowerCase() === raw.toLowerCase());
+  const display = matchedOpt || raw;
+  return display ? { text: display, active: display.toUpperCase() !== 'OFF' } : null;
 }
 
 export function colorDotHex(value: string): string | null {
@@ -492,11 +514,10 @@ export function resolveRemoteStateLabel(rem: Remote, key: string): string {
 }
 
 export function isPowerButton(b: RemoteButton): boolean {
+  const key = (b.state_key || '').trim().toLowerCase();
   return (
-    (b.state_key || '').toLowerCase() === 'power' ||
-    b.state_power === 'ON' ||
-    b.state_power === 'OFF' ||
-    b.state_power === 'TOGGLE'
+    key === 'power' ||
+    (key === '' && (b.state_power === 'ON' || b.state_power === 'OFF' || b.state_power === 'TOGGLE'))
   );
 }
 

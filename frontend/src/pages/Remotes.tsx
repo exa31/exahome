@@ -33,6 +33,7 @@ import {
   getRemoteLayout,
   getRemoteStateKeys,
   getTrackedIndicators,
+  isMideaDynamicButton,
   isPowerButton,
   reorderArray,
 } from '@/utils';
@@ -214,7 +215,7 @@ export default function Remotes() {
     if (!activeRemote) {
       return;
     }
-    if (editMode && (btn.kind === 'ir' || btn.kind === 'rf') && !btn.code) {
+    if (editMode && (btn.kind === 'ir' || btn.kind === 'rf') && !btn.code && !isMideaDynamicButton(activeRemote, btn)) {
       openLearn(btn);
       return;
     }
@@ -1146,7 +1147,8 @@ export default function Remotes() {
                     >
                       {activeRemote.buttons.map((b) => {
                         const isSignal = b.kind === 'ir' || b.kind === 'rf';
-                        const isReady = isSignal ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0;
+                        const isDynamicMidea = isMideaDynamicButton(activeRemote, b);
+                        const isReady = isDynamicMidea || (isSignal ? Boolean(b.code) : b.kind === 'dp' ? Boolean(b.dp_id) : b.steps.length > 0);
                         const isLast = Boolean(activeRemote.state?.last_button_id && b.id === activeRemote.state.last_button_id);
                         const badge = getButtonBadgeValue(activeRemote, b);
                         const guard = getButtonDisabledReason(activeRemote, b);
@@ -1201,7 +1203,9 @@ export default function Remotes() {
                                 </span>
                               ) : (!focusMode || !isReady) ? (
                                 <span className="exa-mono text-[10px] opacity-70">
-                                  {b.kind === 'rf'
+                                  {isDynamicMidea
+                                    ? 'Midea 48-bit'
+                                    : b.kind === 'rf'
                                     ? b.code
                                       ? `RF${b.rf_freq !== '0' ? ` ${b.rf_freq}` : ''}`
                                       : 'RF belum'

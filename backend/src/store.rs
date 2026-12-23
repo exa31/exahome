@@ -606,8 +606,156 @@ fn sanitize_layout(raw: Vec<String>) -> Vec<String> {
 }
 
 pub fn is_power_button(b: &Button) -> bool {
-    b.state_key.eq_ignore_ascii_case("power")
-        || matches!(b.state_power.as_str(), "ON" | "OFF" | "TOGGLE")
+    let key = b.state_key.trim();
+    key.eq_ignore_ascii_case("power")
+        || (key.is_empty() && matches!(b.state_power.as_str(), "ON" | "OFF" | "TOGGLE"))
+}
+
+pub fn is_midea_dynamic_button(rem: &Remote, btn: &Button) -> bool {
+    rem.ac_protocol == "midea"
+        && btn.kind == "ir"
+        && (is_power_button(btn)
+            || matches!(
+                btn.state_key.trim().to_ascii_lowercase().as_str(),
+                "temp" | "mode" | "fan"
+            ))
+}
+
+pub fn resolve_midea_ac_state(rem: &Remote) -> AcState {
+    if let Some(ac) = &rem.state.ac {
+        return normalize_ac(ac.clone());
+    }
+    let temp = rem
+        .state
+        .values
+        .get("temp")
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(25);
+    let mode = rem
+        .state
+        .values
+        .get("mode")
+        .cloned()
+        .unwrap_or_else(|| "cool".to_string());
+    let fan = rem
+        .state
+        .values
+        .get("fan")
+        .cloned()
+        .unwrap_or_else(|| "auto".to_string());
+    normalize_ac(AcState { temp, mode, fan })
+}
+
+pub fn compute_next_midea_for_button(rem: &Remote, btn: &Button) -> (bool, AcState) {
+    let mut ac = resolve_midea_ac_state(rem);
+    let cur_on = resolve_state_value(rem, "power").eq_ignore_ascii_case("ON");
+
+    if is_power_button(btn) {
+        let next_power = if btn.state_power == "ON"
+            || (btn.state_type == "value" && btn.state_value.eq_ignore_ascii_case("ON"))
+        {
+            true
+        } else if btn.state_power == "OFF"
+            || (btn.state_type == "value" && btn.state_value.eq_ignore_ascii_case("OFF"))
+        {
+            false
+        } else {
+            !cur_on
+        };
+        return (next_power, ac);
+    }
+
+    match btn.state_key.trim().to_ascii_lowercase().as_str() {
+        "temp" => {
+            if btn.state_type == "value" {
+                if let Ok(t) = btn.state_value.trim().parse::<i32>() {
+                    ac.temp = t.clamp(17, 30);
+                }
+            } else {
+                let step = if btn.state_step == 0 { 1 } else { btn.state_step };
+                let min_t = if (17..=30).contains(&btn.state_min) {
+                    btn.state_min
+                } else {
+                    17
+                };
+                let max_t = if (min_t..=30).contains(&btn.state_max) {
+                    btn.state_max
+                } else {
+                    30
+                };
+                ac.temp = (ac.temp + step).clamp(min_t, max_t);
+            }
+            if ac.mode == "fan" {
+                ac.mode = "cool".to_string();
+            }
+            (true, normalize_ac(ac))
+        }
+        "mode" => {
+            let val_lower = btn.state_value.trim().to_ascii_lowercase();
+            if btn.state_type == "value"
+                && matches!(val_lower.as_str(), "cool" | "auto" | "dry" | "fan" | "heat")
+            {
+                ac.mode = val_lower;
+            } else {
+                let mut modes: Vec<String> = Vec::new();
+                for opt in &btn.state_options {
+                    let norm = opt.trim().to_ascii_lowercase();
+                    if matches!(norm.as_str(), "cool" | "auto" | "dry" | "fan" | "heat")
+                        && !modes.contains(&norm)
+                    {
+                        modes.push(norm);
+                    }
+                }
+                if modes.len() < 2 {
+                    modes = vec![
+                        "cool".to_string(),
+                        "auto".to_string(),
+                        "dry".to_string(),
+                        "fan".to_string(),
+                    ];
+                }
+                ac.mode = if let Some(idx) = modes.iter().position(|m| m == &ac.mode) {
+                    modes[(idx + 1) % modes.len()].clone()
+                } else {
+                    modes[0].clone()
+                };
+            }
+            (true, normalize_ac(ac))
+        }
+        "fan" => {
+            let val_lower = btn.state_value.trim().to_ascii_lowercase();
+            if btn.state_type == "value"
+                && matches!(val_lower.as_str(), "auto" | "low" | "med" | "high")
+            {
+                ac.fan = val_lower;
+            } else {
+                let mut fans: Vec<String> = Vec::new();
+                for opt in &btn.state_options {
+                    let norm = opt.trim().to_ascii_lowercase();
+                    if matches!(norm.as_str(), "auto" | "low" | "med" | "high")
+                        && !fans.contains(&norm)
+                    {
+                        fans.push(norm);
+                    }
+                }
+                if fans.len() < 2 {
+                    fans = vec![
+                        "auto".to_string(),
+                        "low".to_string(),
+                        "med".to_string(),
+                        "high".to_string(),
+                    ];
+                }
+                ac.fan = if let Some(idx) = fans.iter().position(|f| f == &ac.fan) {
+                    fans[(idx + 1) % fans.len()].clone()
+                } else {
+                    fans[0].clone()
+                };
+            }
+            (true, normalize_ac(ac))
+        }
+        _ => (cur_on, ac),
+    }
 }
 
 pub fn resolve_state_value(rem: &Remote, key: &str) -> String {
@@ -704,6 +852,29 @@ fn normalize_remote(mut r: Remote) -> Remote {
         String::new()
     };
     r.buttons = r.buttons.into_iter().map(normalize_button).collect();
+    if r.ac_protocol == "midea" {
+        for b in &mut r.buttons {
+            if b.state_key == "mode" && b.state_type == "cycle" {
+                let generic = ["auto", "normal", "eco", "turbo"];
+                let is_generic = b.state_options.len() == generic.len()
+                    && b.state_options
+                        .iter()
+                        .zip(generic.iter())
+                        .all(|(a, g)| a.eq_ignore_ascii_case(g));
+                if is_generic {
+                    b.state_options = vec![
+                        "Cool".to_string(),
+                        "Auto".to_string(),
+                        "Dry".to_string(),
+                        "Fan".to_string(),
+                    ];
+                    if b.state_default.is_empty() || b.state_default.eq_ignore_ascii_case("auto") {
+                        b.state_default = "Cool".to_string();
+                    }
+                }
+            }
+        }
+    }
     let has_power = r.buttons.iter().any(is_power_button);
     if has_power {
         for b in &mut r.buttons {
@@ -1770,6 +1941,18 @@ impl Store {
         mode: &str,
         fan: &str,
     ) -> Result<Option<RemoteState>, String> {
+        self.record_ac_state_with_button(rem_id, power, temp, mode, fan, None)
+    }
+
+    pub fn record_ac_state_with_button(
+        &self,
+        rem_id: &str,
+        power: bool,
+        temp: i32,
+        mode: &str,
+        fan: &str,
+        btn_id: Option<&str>,
+    ) -> Result<Option<RemoteState>, String> {
         let mut guard = self.inner.write().expect("store lock");
         let Some(rem) = guard.remotes.iter_mut().find(|r| r.id == rem_id) else {
             return Ok(None);
@@ -1809,7 +1992,7 @@ impl Store {
         rem.state.values.insert("temp".to_string(), ac.temp.to_string());
         rem.state.values.insert("mode".to_string(), ac.mode.clone());
         rem.state.values.insert("fan".to_string(), ac.fan.clone());
-        rem.state.last_button_id.clear();
+        rem.state.last_button_id = btn_id.unwrap_or("").to_string();
         rem.state.ac = Some(ac);
         rem.state.updated_at = now.clone();
         rem.state.source = "press".to_string();
