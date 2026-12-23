@@ -569,17 +569,13 @@ async fn api_auth_setup(
 
     state.db.mark_setup_completed();
 
-    let cookie_subject = if state.db.has_pin() {
-        "__pin__".to_string()
-    } else {
-        state
-            .db
-            .list_secrets()
-            .into_iter()
-            .find(|s| s.revoked_at.is_none())
-            .map(|s| s.id)
-            .unwrap_or_default()
-    };
+    let cookie_subject = state
+        .db
+        .list_secrets()
+        .into_iter()
+        .find(|s| s.revoked_at.is_none())
+        .map(|s| s.id)
+        .unwrap_or_default();
 
     let mut resp = Json(json!({
         "ok": true,
@@ -674,8 +670,6 @@ async fn api_update_pin(
 struct LoginBody {
     #[serde(default)]
     secret: String,
-    #[serde(default)]
-    pin: String,
 }
 
 async fn api_auth_login(
@@ -693,11 +687,7 @@ async fn api_auth_login(
         )
             .into_response();
     }
-    let credential = if !body.secret.trim().is_empty() {
-        body.secret.trim()
-    } else {
-        body.pin.trim()
-    };
+    let credential = body.secret.trim();
 
     if let Some(sec) = state.db.verify_raw_secret(credential) {
         state.rate_limiter.reset(&client_ip);
@@ -715,26 +705,10 @@ async fn api_auth_login(
         return resp;
     }
 
-    if state.db.verify_pin(credential) {
-        state.rate_limiter.reset(&client_ip);
-        let val = make_session_cookie_value(&state.cookie_key, "__pin__");
-        let cookie = format!("{SESSION_COOKIE_NAME}={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
-        let mut resp = Json(json!({
-            "ok": true,
-            "secret_name": "Master PIN",
-            "scope": "admin",
-        }))
-        .into_response();
-        if let Ok(hv) = HeaderValue::from_str(&cookie) {
-            resp.headers_mut().insert(header::SET_COOKIE, hv);
-        }
-        return resp;
-    }
-
     state.rate_limiter.record_failure(&client_ip);
     (
         StatusCode::UNAUTHORIZED,
-        Json(json!({ "ok": false, "error": "Secret atau PIN tidak valid." })),
+        Json(json!({ "ok": false, "error": "Access Secret tidak valid. Login web/tunnel wajib menggunakan Access Secret (exh_...), bukan Master PIN." })),
     )
         .into_response()
 }
@@ -1678,27 +1652,28 @@ mod tests {
         assert!(db.has_pin());
         assert!(db.desktop_lock_enabled());
 
-        // 3. Login with wrong PIN -> 401
-        let mut bad_login = HttpRequest::builder()
-            .method("POST")
-            .uri("/api/v1/auth/login")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"secret":"999999"}"#))
-            .unwrap();
-        bad_login
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3334))));
-        assert_eq!(
-            router.clone().oneshot(bad_login).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-
-        // 4. Login with valid PIN -> 200 + cookie works on /state
-        let mut ok_login = HttpRequest::builder()
+        // 3. Web/tunnel login with valid Master PIN MUST be rejected (401)
+        let mut pin_login = HttpRequest::builder()
             .method("POST")
             .uri("/api/v1/auth/login")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"secret":"123456"}"#))
+            .unwrap();
+        pin_login
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 3334))));
+        assert_eq!(
+            router.clone().oneshot(pin_login).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 4. Web/tunnel login with real Access Secret -> 200 + cookie works on /state
+        let (sec_meta, raw_secret) = db.create_secret("Web HP", "control").unwrap();
+        let mut ok_login = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(r#"{{"secret":"{raw_secret}"}}"#)))
             .unwrap();
         ok_login
             .extensions_mut()
@@ -1729,8 +1704,8 @@ mod tests {
             StatusCode::OK
         );
 
-        // 5. Clearing PIN immediately invalidates PIN session cookie
-        db.set_pin(None, None, true).unwrap();
+        // 5. Revoking the secret immediately invalidates its session cookie
+        db.revoke_secret(&sec_meta.id).unwrap();
         let mut st_req2 = HttpRequest::builder()
             .uri("/api/v1/state")
             .header("cookie", &cookie)

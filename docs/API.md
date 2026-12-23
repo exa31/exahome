@@ -42,7 +42,7 @@ Secara default (`require_secret: true`), semua endpoint `/api/v1/*` **wajib dive
 | `GET` | `/docs` | Interactive API Reference (Scalar UI) |
 | `GET` | `/api/v1/auth/status` | Cek status autentikasi saat ini |
 | `POST` | `/api/v1/auth/setup` | First-time setup (hanya lokal `127.0.0.1`/desktop saat `needs_setup: true`, opsional atur Master PIN) |
-| `POST` | `/api/v1/auth/login` | Login dengan `{ "secret": "exh_..." }` atau `{ "pin": "..." }` (set cookie `HttpOnly`) |
+| `POST` | `/api/v1/auth/login` | Login web/tunnel dengan `{ "secret": "exh_..." }` (set cookie `HttpOnly`; Master PIN ditolak demi mencegah brute-force) |
 | `POST` | `/api/v1/auth/logout` | Hapus session cookie |
 | `POST` | `/api/v1/auth/verify-pin` | Verifikasi Master PIN untuk layar kunci desktop |
 

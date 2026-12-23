@@ -330,7 +330,7 @@ export default function Security() {
           <div>
             <h2 className="font-bold text-base">Master PIN &amp; Kunci Aplikasi Desktop</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Opsional: pakai PIN untuk unlock dari HP/browser atau mengunci window ExaHome di PC (server tetap berjalan di background).
+              Opsional: kunci window Desktop ExaHome di PC dengan PIN (server tetap berjalan di background). Akses web/tunnel tetap wajib pakai Access Secret (<code>exh_...</code>), tidak bisa memakai PIN.
             </p>
           </div>
           <Tag value={hasPin ? 'PIN Aktif' : 'PIN Nonaktif'} severity={hasPin ? 'success' : 'secondary'} />

@@ -73,7 +73,7 @@ export default function Setup() {
               Selamat Datang di Exa<span className="text-cyan-500 dark:text-cyan-400">Home</span>
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Opsional: atur <strong>Master PIN</strong> supaya tidak sembarang orang bisa membuka ExaHome di PC atau lewat tunnel.
+              Opsional: atur <strong>Master PIN</strong> untuk mengunci layar aplikasi Desktop di PC (akses web/tunnel tetap wajib pakai <strong>Access Secret</strong> <code>exh_...</code>).
             </p>
           </div>
         </div>

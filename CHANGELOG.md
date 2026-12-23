@@ -5,6 +5,12 @@ All notable changes to **ExaHome** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.5] - 2026-12-23
+
+### Security
+- **Disable Master PIN on Web / Tunnel Login**: `POST /api/v1/auth/login` now strictly requires a high-entropy **Access Secret (`exh_...`)** and rejects Master PIN submissions (`401`). Removed the legacy `"__pin__"` session cookie branch from `auth.rs` and `api_auth_setup` so Master PIN is strictly confined to the local Desktop app lock screen (`/api/v1/auth/verify-pin`).
+- **Clearer UI & API Copy**: Updated `Unlock.tsx`, `Setup.tsx`, `Security.tsx`, and `docs/API.md` to clarify that Master PIN only locks the local Desktop window while web/tunnel access requires an Access Secret.
+
 ## [2.2.4] - 2026-12-22
 
 ### Fixed

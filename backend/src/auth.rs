@@ -239,20 +239,10 @@ pub fn verify_request(
         }
     }
 
-    // 4. Signed HttpOnly session cookie
+    // 4. Signed HttpOnly session cookie (API secrets only — never Master PIN)
     if let Some(cookie_val) = extract_cookie(headers, SESSION_COOKIE_NAME) {
         if let Some(secret_id) = verify_session_cookie_value(cookie_key, &cookie_val) {
-            if secret_id == "__pin__" {
-                if db.has_pin() {
-                    rate_limiter.reset(client_ip);
-                    return AuthContext {
-                        authenticated: true,
-                        auth_status: "OK",
-                        secret_name: "Master PIN".to_string(),
-                        scope: "admin",
-                    };
-                }
-            } else if let Some(sec) = db.get_active_secret_by_id(&secret_id) {
+            if let Some(sec) = db.get_active_secret_by_id(&secret_id) {
                 rate_limiter.reset(client_ip);
                 let scope = match sec.scope.as_str() {
                     "admin" => "admin",
