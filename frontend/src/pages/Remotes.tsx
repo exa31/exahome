@@ -78,7 +78,7 @@ function formatTime(iso: string): string {
 function getAcState(rem: Remote): AcState {
   const raw = rem.state?.ac;
   return {
-    temp: raw?.temp ? Math.min(30, Math.max(17, raw.temp)) : 25,
+    temp: raw?.temp ? Math.min(30, Math.max(16, raw.temp)) : 25,
     mode: raw?.mode || 'cool',
     fan: raw?.fan || 'auto',
   };
@@ -361,7 +361,7 @@ export default function Remotes() {
     setRemIcon(rem?.icon || '🎛️');
     setRemCols(rem?.columns || 3);
     setRemDevId(rem?.device_id || devices[0]?.id || '');
-    setRemAcProto(rem?.ac_protocol || '');
+    setRemAcProto(rem ? rem.ac_protocol || '' : 'midea');
     setRemTemplate('ac');
     setRemNotes(rem?.notes || '');
     setShowRemoteDlg(true);
@@ -502,7 +502,7 @@ export default function Remotes() {
       rf_times: btnRfTimes,
       dp_id: btnDpId.trim(),
       dp_value: btnDpVal,
-      state_power: btnStatePower,
+      state_power: btnIsNonPowerKey && btnStatePower === 'TOGGLE' ? '' : btnStatePower,
       state_mode: btnStateMode.trim(),
       state_type: btnStateType,
       state_key: btnStateKey.trim(),
@@ -930,6 +930,10 @@ export default function Remotes() {
     }
     const res = await homeApi.deleteStateCode(activeRemote.id, stateKey, valKey);
     if (res.ok) {
+      setLearnCode('');
+      setLearnIrInfo(null);
+      setLearnDetectedProto(null);
+      setLearnComparison(null);
       notify('info', `Slot ${stateKey}=${valKey} dihapus`);
       await fetchState();
     }
@@ -1665,7 +1669,11 @@ export default function Remotes() {
               <Dropdown
                 value={remTemplate}
                 options={templates.map((t) => ({ label: `${t.icon} ${t.label} (${t.button_count} tombol)`, value: t.key }))}
-                onChange={(e) => setRemTemplate(e.value)}
+                onChange={(e) => {
+                  const nextTpl = String(e.value || '');
+                  setRemTemplate(nextTpl);
+                  setRemAcProto(nextTpl === 'ac' ? 'midea' : '');
+                }}
               />
             </div>
           )}
@@ -2287,7 +2295,18 @@ export default function Remotes() {
               <div className="inline-flex p-1 rounded-xl exa-card-soft self-start">
                 <button
                   type="button"
-                  onClick={() => setLearnTargetMode('pure')}
+                  onClick={() => {
+                    setLearnTargetMode('pure');
+                    setLearnComparison(null);
+                    const pureCode = learnBtn.code || '';
+                    setLearnCode(pureCode);
+                    if (learnKind === 'ir' && pureCode) {
+                      void inspectCodeIntoState(pureCode);
+                    } else {
+                      setLearnIrInfo(null);
+                      setLearnDetectedProto(null);
+                    }
+                  }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                     learnTargetMode === 'pure' ? 'bg-slate-700 text-white' : 'text-slate-500'
                   }`}
@@ -2298,9 +2317,18 @@ export default function Remotes() {
                   type="button"
                   onClick={() => {
                     setLearnTargetMode('per_state');
-                    if (activeRemote && !learnSlotKey) {
-                      const cands = getPerStateCandidates(activeRemote, learnBtn);
-                      setLearnSlotKey(cands[0] || '');
+                    setLearnComparison(null);
+                    if (activeRemote) {
+                      const slot = learnSlotKey || getPerStateCandidates(activeRemote, learnBtn)[0] || '';
+                      setLearnSlotKey(slot);
+                      const saved = slot ? getSavedSlotCode(activeRemote, learnBtn, slot) : '';
+                      setLearnCode(saved);
+                      if (learnKind === 'ir' && saved) {
+                        void inspectCodeIntoState(saved);
+                      } else {
+                        setLearnIrInfo(null);
+                        setLearnDetectedProto(null);
+                      }
                     }
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
@@ -2398,6 +2426,7 @@ export default function Remotes() {
                 options={[
                   { label: 'Auto Detect', value: '0' },
                   { label: '433 MHz', value: '433' },
+                  { label: '433.92 MHz', value: '433.92' },
                   { label: '315 MHz', value: '315' },
                 ]}
                 onChange={(e) => setLearnRfFreq(e.value)}
