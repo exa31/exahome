@@ -24,6 +24,25 @@ pub struct DetectedProtocol {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct IrInspection {
+    pub pulse_count: usize,
+    pub header_us: Option<(u16, u16)>,
+    pub frames_hex: Vec<String>,
+    pub preview: String,
+    pub detected_protocol: Option<DetectedProtocol>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IrComparison {
+    pub identical: bool,
+    pub verdict: &'static str,
+    pub reason: String,
+    pub first_preview: String,
+    pub second_preview: String,
+    pub diff_summary: String,
+}
+
 const PROTOCOLS: &[AcProtocolMeta] = &[
     AcProtocolMeta {
         id: "midea",
@@ -484,6 +503,168 @@ fn detect_gree(pulses: &[u16]) -> Option<DetectedProtocol> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// IR Frame Inspector & Jitter-Tolerant 2-Tap Comparator
+// ---------------------------------------------------------------------------
+
+fn format_bytes_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_frames_hex(pulses: &[u16]) -> Vec<String> {
+    if pulses.len() < 4 {
+        return Vec::new();
+    }
+    // 1. Midea-family 48-bit frames (handles B2 4D, B9 46, D5 xx, AI 3-frame bursts)
+    if (3500..=5500).contains(&pulses[0]) && (3500..=5500).contains(&pulses[1]) {
+        let mut out = Vec::new();
+        for start in (0..pulses.len()).step_by(100) {
+            let chunk = &pulses[start..pulses.len().min(start + 100)];
+            if chunk.len() < 98 {
+                break;
+            }
+            if !(3500..=5500).contains(&chunk[0]) || !(3500..=5500).contains(&chunk[1]) {
+                break;
+            }
+            let mut frame = [0u8; 6];
+            for byte_idx in 0..6 {
+                let mut val = 0u8;
+                for bit_idx in 0..8 {
+                    let gap = chunk[2 + (byte_idx * 8 + bit_idx) * 2 + 1];
+                    val = (val << 1) | if gap > 1000 { 1 } else { 0 };
+                }
+                frame[byte_idx] = val;
+            }
+            out.push(format_bytes_hex(&frame));
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // 2. Generic pulse-distance framing (split on gaps > 3000µs, threshold 1000µs)
+    let mut frames = Vec::new();
+    let mut cur_bits: Vec<u8> = Vec::new();
+    let flush_bits = |bits: &mut Vec<u8>, out: &mut Vec<String>| {
+        if bits.len() >= 8 {
+            let mut bytes = Vec::with_capacity((bits.len() + 7) / 8);
+            for chunk in bits.chunks(8) {
+                let mut val = 0u8;
+                for &b in chunk {
+                    val = (val << 1) | b;
+                }
+                if chunk.len() < 8 {
+                    val <<= 8 - chunk.len();
+                }
+                bytes.push(val);
+            }
+            out.push(format_bytes_hex(&bytes));
+        }
+        bits.clear();
+    };
+
+    let mut i = 2; // skip leading header mark/space
+    while i + 1 < pulses.len() {
+        let mark = pulses[i];
+        let space = pulses[i + 1];
+        if mark > 2500 {
+            flush_bits(&mut cur_bits, &mut frames);
+            i += 2;
+            continue;
+        }
+        if space > 3000 {
+            flush_bits(&mut cur_bits, &mut frames);
+            i += 2;
+            continue;
+        }
+        cur_bits.push(if space > 1000 { 1 } else { 0 });
+        i += 2;
+    }
+    flush_bits(&mut cur_bits, &mut frames);
+    frames
+}
+
+pub fn inspect_ir_code(code_b64: &str) -> Option<IrInspection> {
+    let clean = crate::tuya::ir_rf::normalize_ir_base64(code_b64);
+    let pulses = midea::base64_to_pulses(clean).ok()?;
+    let header_us = if pulses.len() >= 2 {
+        Some((pulses[0], pulses[1]))
+    } else {
+        None
+    };
+    let frames_hex = extract_frames_hex(&pulses);
+    let mut unique: Vec<String> = Vec::new();
+    for f in &frames_hex {
+        if !unique.contains(f) {
+            unique.push(f.clone());
+        }
+    }
+    let preview = if !unique.is_empty() {
+        unique.into_iter().take(2).collect::<Vec<_>>().join(" | ")
+    } else {
+        format!("{} pulses", pulses.len())
+    };
+    Some(IrInspection {
+        pulse_count: pulses.len(),
+        header_us,
+        frames_hex,
+        preview,
+        detected_protocol: detect_ir_protocol(clean),
+    })
+}
+
+pub fn compare_ir_codes(code_a: &str, code_b: &str) -> Result<IrComparison, String> {
+    let clean_a = crate::tuya::ir_rf::normalize_ir_base64(code_a);
+    let clean_b = crate::tuya::ir_rf::normalize_ir_base64(code_b);
+    let pulses_a = midea::base64_to_pulses(clean_a)?;
+    let pulses_b = midea::base64_to_pulses(clean_b)?;
+    let info_a = inspect_ir_code(clean_a).ok_or_else(|| "Gagal membaca kode IR pertama.".to_string())?;
+    let info_b = inspect_ir_code(clean_b).ok_or_else(|| "Gagal membaca kode IR kedua.".to_string())?;
+
+    let identical = if !info_a.frames_hex.is_empty() && !info_b.frames_hex.is_empty() {
+        info_a.frames_hex == info_b.frames_hex
+    } else if pulses_a.len().abs_diff(pulses_b.len()) > 2 {
+        false
+    } else {
+        let pairs = pulses_a.len().min(pulses_b.len());
+        if pairs == 0 {
+            false
+        } else {
+            let matched = pulses_a
+                .iter()
+                .zip(pulses_b.iter())
+                .filter(|(&x, &y)| x.abs_diff(y) <= 250)
+                .count();
+            matched * 100 >= pairs * 95
+        }
+    };
+
+    if identical {
+        Ok(IrComparison {
+            identical: true,
+            verdict: "pure",
+            reason: "Tekan ke-1 dan ke-2 menghasilkan sinyal identik (Pure / Stateless). Cukup 1 kode untuk tombol ini.".to_string(),
+            first_preview: info_a.preview,
+            second_preview: info_b.preview,
+            diff_summary: "Identik".to_string(),
+        })
+    } else {
+        let diff_summary = format!("{} → {}", info_a.preview, info_b.preview);
+        Ok(IrComparison {
+            identical: false,
+            verdict: "stateful",
+            reason: "Sinyal berubah setiap ditekan (Stateful). Gunakan Protocol Engine (jika AC terdeteksi) atau Slot Per-State.".to_string(),
+            first_preview: info_a.preview,
+            second_preview: info_b.preview,
+            diff_summary,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +727,39 @@ mod tests {
         // Real 0xB9 AI frame
         let ai_b64 = "KhEqERMCXAYTAhMCEwJcBhMCXAYTAlwGEwITAhMCEwITAlwGEwITAj8CEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwI/AhMCEwITAhMCXAYTAhMCEwITAj8CEwI/AhMCEwITAhMCEwITAhMCEwJcBhMCXAYTAhMCEwJcBhMCEwITAhMCEwITAhMCXAYTAlwGEwITAhMCEwITAlwGEwJcBhMCEwITAhMCEwJcBhMCXAYTAlwGEwJcBhMCXAYTAlwGEwJcBhMCYRQqESoREwITAhMCXAYTAlwGEwJcBhMCXAYTAlwGEwJcBhMCXAYTAhMCEwITAhMCEwI/AhMCEwJcBhMCEwITAhMCEwJcBhMCEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwJcBhMCEwITAlwGEwITAhMCXAYTAhMCEwJcBhMCXAYTAhMCEwITAhMCEwITAhMCEwITAhMCEwITAlwGEwITAhMCEwITAhMCPwITAhMCEwITAhMCPwITAhMCEwITAhMCEwJhFCoRKhETAj8CEwITAhMCEwITAhMCEwITAhMCEwITAj8CEwITAhMCEwITAhMCEwITAhMCEwI/AhMCEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwI/AhMCEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwITAhMCEwI/AhMCPwITAhMCEwI/AhMCPwITAj8CEwI/AhMCPwITAj8CEwJcBhMCPwITAj8CEwJcBhMCPwITAj8CEwJcBhMCPwITAjB1";
         assert!(detect_ir_protocol(ai_b64).is_none());
+    }
+
+    #[test]
+    fn inspect_and_compare_midea_swing_with_jitter_is_pure() {
+        let swing_b64 = "IxEjESACawYgAiACIAJrBiACawYgAmsGIAIgAiACIAIgAmsGIALhASACawYgAiACIAIgAiACIAIgAmsGIAJrBiACIAIgAmsGIAJrBiACawYgAmsGIAIgAiACawYgAiACIAJrBuEBIAIgAiACIAIgAiACIAIgAmsGIAIgAiACawYgAiACIAIgAiACIAIgAiACIAIgAiAC4QEgAmsGIAIgAiACIAIgAmsGIAJrBuEBawYgAmsGIAJrBiACIAIgAmsGIAJrBiACZRQjESMR4QFrBuEBIALhAWsGIAJrBiACawYgAuEBIAIgAiACawYgAiACIAJrBuEBIALhASACIAIgAiACawbhAWsG4QEgAiACawYgAmsGIAJrBuEBawbhASACIAJrBiACIAIgAmsGIAIgAuEBIALhASAC4QEgAuEBawbhASAC4QFrBuEBIALhASAC4QEgAuEBIALhASAC4QEgAuEBawbhASAC4QEgAuEBawbhAWsG4QFrBuEBawbhAWsG4QEgAuEBawbhAWsG4QEwdQ==";
+        let info = inspect_ir_code(swing_b64).expect("inspect swing");
+        assert_eq!(info.pulse_count, 200);
+        assert_eq!(info.preview, "B9 46 F5 0A 04 FB");
+        assert!(info.detected_protocol.is_none());
+
+        // Perturb every pulse by up to ±80us (simulating Tuya IR receiver jitter)
+        let mut pulses = midea::base64_to_pulses(swing_b64).unwrap();
+        for (i, p) in pulses.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                *p = p.saturating_add(60);
+            } else if *p > 200 {
+                *p = p.saturating_sub(50);
+            }
+        }
+        let jittered_b64 = midea::pulses_to_base64(&pulses);
+        let cmp = compare_ir_codes(swing_b64, &jittered_b64).expect("compare");
+        assert!(cmp.identical);
+        assert_eq!(cmp.verdict, "pure");
+        assert_eq!(cmp.diff_summary, "Identik");
+    }
+
+    #[test]
+    fn compare_midea_27c_and_28c_is_stateful() {
+        let t27 = encode_ac("midea", true, 27, "cool", "auto").unwrap();
+        let t28 = encode_ac("midea", true, 28, "cool", "auto").unwrap();
+        let cmp = compare_ir_codes(&t27, &t28).expect("compare");
+        assert!(!cmp.identical);
+        assert_eq!(cmp.verdict, "stateful");
+        assert!(cmp.diff_summary.contains("→"));
     }
 }

@@ -40,6 +40,23 @@ export interface DetectedProtocol {
   summary: string;
 }
 
+export interface IrInspection {
+  pulse_count: number;
+  header_us: [number, number] | null;
+  frames_hex: string[];
+  preview: string;
+  detected_protocol: DetectedProtocol | null;
+}
+
+export interface IrComparison {
+  identical: boolean;
+  verdict: 'pure' | 'stateful';
+  reason: string;
+  first_preview: string;
+  second_preview: string;
+  diff_summary: string;
+}
+
 export interface RemoteButton {
   id: string;
   label: string;

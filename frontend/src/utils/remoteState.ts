@@ -1,4 +1,4 @@
-import type { ButtonStateType, LayoutSection, Remote, RemoteButton } from '@/types';
+import type { ButtonStateType, LayoutSection, Remote, RemoteButton, SignalMode } from '@/types';
 
 export interface ButtonStatePreset {
   key: string;
@@ -517,6 +517,85 @@ export function getEffectiveSignalMode(rem: Remote, b: RemoteButton): 'pure' | '
 
 export function isMideaDynamicButton(rem: Remote, b: RemoteButton): boolean {
   return getEffectiveSignalMode(rem, b) === 'protocol';
+}
+
+export function matchButtonPresetKey(b: RemoteButton): string {
+  const stype = b.state_type || 'none';
+  if (stype === 'none') {
+    return 'none';
+  }
+  const key = (b.state_key || '').trim().toLowerCase();
+  const sp = b.state_power || '';
+  const step = b.state_step || 0;
+  for (const p of BUTTON_STATE_PRESETS) {
+    if (p.key === 'none' || p.state_type !== stype) {
+      continue;
+    }
+    if (p.key === 'toggle_feature') {
+      continue;
+    }
+    if (p.state_key && p.state_key.toLowerCase() !== key) {
+      continue;
+    }
+    if (p.state_power && p.state_power !== sp) {
+      continue;
+    }
+    if (stype === 'step' && Math.sign(p.state_step) !== Math.sign(step || 1)) {
+      continue;
+    }
+    if (stype === 'value' && p.state_value && p.state_value.toLowerCase() !== (b.state_value || '').toLowerCase()) {
+      continue;
+    }
+    return p.key;
+  }
+  if (stype === 'toggle' && key !== 'power') {
+    return 'toggle_feature';
+  }
+  return '';
+}
+
+export function getSignalModeDescription(
+  mode: SignalMode,
+  rem: Remote,
+  b: Partial<RemoteButton>,
+): string {
+  const pseudoBtn = {
+    kind: b.kind || 'ir',
+    signal_mode: mode,
+    state_key: b.state_key || '',
+    state_power: b.state_power || '',
+    state_type: b.state_type || 'none',
+    state_options: b.state_options || [],
+    state_value: b.state_value || '',
+    state_min: b.state_min ?? 0,
+    state_max: b.state_max ?? 100,
+    state_step: b.state_step ?? 1,
+  } as RemoteButton;
+  const resolved = getEffectiveSignalMode(rem, pseudoBtn);
+  const protoName = (rem.ac_protocol || '').toUpperCase();
+
+  if (mode === 'pure') {
+    return 'Selalu kirim 1 kode IR/RF rekaman apa adanya. Cocok untuk TV, Kipas, Lampu, Swing, LED, atau AI.';
+  }
+  if (mode === 'per_state') {
+    return 'Kirim kode berbeda sesuai slot nilai (mis. ON/OFF atau 23–27°C). Cocok untuk semua merk AC & tombol stateful.';
+  }
+  if (mode === 'protocol') {
+    if (!hasAcProtocol(rem)) {
+      return 'Remote ini belum mengaktifkan Protokol AC. Pilih protokol di Atur Remote atau gunakan Pure / Per-State.';
+    }
+    if (!isProtocolCapableButton(rem, pseudoBtn)) {
+      return `Tombol ini bukan Power/Suhu/Mode/Fan sehingga tidak digenerate oleh Protokol ${protoName} (otomatis memakai Pure).`;
+    }
+    return `Otomatis men-generate frame AC ${protoName} sesuai state terakhir tanpa perlu rekam ulang satu per satu.`;
+  }
+  if (resolved === 'protocol') {
+    return `Otomatis → memakai Protokol ${protoName} (karena remote ini pakai Protokol AC ${protoName}). Ubah ke Pure jika ingin pakai kode IR rekaman apa adanya.`;
+  }
+  if (resolved === 'per_state') {
+    return 'Otomatis → memakai Slot Per-State (karena sudah ada slot kode terekam untuk state_key ini).';
+  }
+  return 'Otomatis → memakai Pure (kirim 1 kode IR/RF rekaman apa adanya).';
 }
 
 export function getButtonBadgeValue(rem: Remote, b: RemoteButton): { text: string; active: boolean } | null {

@@ -21,6 +21,8 @@ import type {
   ButtonKind,
   ButtonStateType,
   DetectedProtocol,
+  IrComparison,
+  IrInspection,
   LayoutSection,
   PowerRule,
   Remote,
@@ -38,9 +40,11 @@ import {
   getRecordedSlotsForButton,
   getRemoteLayout,
   getRemoteStateKeys,
+  getSignalModeDescription,
   getTrackedIndicators,
   hasAcProtocol,
   isPowerButton,
+  matchButtonPresetKey,
   reorderArray,
 } from '@/utils';
 
@@ -161,24 +165,37 @@ export default function Remotes() {
   const [dragBtnId, setDragBtnId] = useState<string | null>(null);
 
   const [showLearnDlg, setShowLearnDlg] = useState(false);
-  const [learnBtn, setLearnBtn] = useState<RemoteButton | null>(null);
+  const [learnBtnId, setLearnBtnId] = useState<string | null>(null);
   const [learnKind, setLearnKind] = useState<'ir' | 'rf'>('ir');
   const [learnRfFreq, setLearnRfFreq] = useState('0');
   const [learnRfShort, setLearnRfShort] = useState(false);
   const [learning, setLearning] = useState(false);
+  const [comparingTap, setComparingTap] = useState(false);
   const [learnCountdown, setLearnCountdown] = useState(0);
   const [learnCode, setLearnCode] = useState('');
   const [learnMessage, setLearnMessage] = useState('');
   const [learnTargetMode, setLearnTargetMode] = useState<'pure' | 'per_state'>('pure');
   const [learnSlotKey, setLearnSlotKey] = useState('');
   const [learnDetectedProto, setLearnDetectedProto] = useState<DetectedProtocol | null>(null);
+  const [learnIrInfo, setLearnIrInfo] = useState<IrInspection | null>(null);
+  const [learnComparison, setLearnComparison] = useState<IrComparison | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const importRef = useRef<HTMLInputElement>(null);
 
   const activeRemote = remotes.find((r) => r.id === selectedRemoteId) || null;
+  const learnBtn = activeRemote?.buttons.find((b) => b.id === learnBtnId) || null;
   const targetDevice =
     devices.find((d) => d.id === activeRemote?.device_id) || devices[0] || null;
+  const activeProtoMeta = activeRemote
+    ? acProtocols.find((p) => p.id === activeRemote.ac_protocol) || null
+    : null;
+  const protoTempMin = activeProtoMeta?.temp_min ?? 16;
+  const protoTempMax = activeProtoMeta?.temp_max ?? 30;
+  const remoteHasPowerBtn = Boolean(activeRemote?.buttons.some(isPowerButton));
+  const btnIsNonPowerKey = Boolean(
+    btnStateKey.trim() && btnStateKey.trim().toLowerCase() !== 'power',
+  );
   const learnSlotKeyName = learnBtn ? getButtonSlotKey(learnBtn) : '';
   const learnCandidates =
     activeRemote && learnBtn ? getPerStateCandidates(activeRemote, learnBtn) : [];
@@ -189,6 +206,33 @@ export default function Remotes() {
   const isSelectedSlotRecorded = Boolean(
     learnSlotKey && learnRecorded.includes(learnSlotKey.trim().toLowerCase()),
   );
+  const remoteDeviceOptions = (() => {
+    const opts = devices.map((d) => ({ label: `${d.name} (${d.ip})`, value: d.id }));
+    if (remDevId && !devices.some((d) => d.id === remDevId)) {
+      opts.unshift({ label: `Perangkat tidak ditemukan (ID: ${remDevId})`, value: remDevId });
+    }
+    return opts;
+  })();
+  const resolvedBtnModePreview = activeRemote
+    ? getEffectiveSignalMode(activeRemote, {
+        kind: btnKind,
+        signal_mode: '',
+        state_key: btnStateKey,
+        state_power: btnStatePower,
+        state_type: btnStateType,
+        state_options: btnStateOptions.split(',').map((s) => s.trim()).filter(Boolean),
+        state_value: btnStateValue,
+        state_min: btnStateMin,
+        state_max: btnStateMax,
+        state_step: btnStateStep,
+      } as RemoteButton)
+    : 'pure';
+  const resolvedBtnModeLabel =
+    resolvedBtnModePreview === 'protocol'
+      ? `Protokol ${(activeRemote?.ac_protocol || '').toUpperCase()}`
+      : resolvedBtnModePreview === 'per_state'
+        ? 'Per-State'
+        : 'Pure';
 
   useEffect(
     () => () => {
@@ -261,7 +305,19 @@ export default function Remotes() {
       if (res.data.remote_state) {
         patchRemoteState(activeRemote.id, res.data.remote_state);
       }
-      notify('success', `${btn.label} terkirim`, `${res.data.latency_ms ?? '?'} ms`);
+      const modeTag = res.data.signal_mode
+        ? res.data.signal_mode === 'protocol'
+          ? `Protokol ${(res.data.protocol || activeRemote.ac_protocol || '').toUpperCase()}`
+          : res.data.signal_mode === 'per_state'
+            ? `Per-State${res.data.target_value ? ` (${res.data.target_value})` : ''}`
+            : 'Pure'
+        : '';
+      const parts = [
+        `${res.data.latency_ms ?? '?'} ms`,
+        modeTag,
+        res.data.frame_preview || '',
+      ].filter(Boolean);
+      notify('success', `${btn.label} terkirim`, parts.join(' • '));
     } else {
       notify('error', `Gagal: ${btn.label}`, res.error);
     }
@@ -274,7 +330,10 @@ export default function Remotes() {
     const cur = getAcState(activeRemote);
     const next = {
       power: patch.power !== undefined ? patch.power : true,
-      temp: patch.temp !== undefined ? Math.min(30, Math.max(17, patch.temp)) : cur.temp,
+      temp:
+        patch.temp !== undefined
+          ? Math.min(protoTempMax, Math.max(protoTempMin, patch.temp))
+          : cur.temp,
       mode: patch.mode || cur.mode,
       fan: patch.fan || cur.fan,
     };
@@ -361,7 +420,12 @@ export default function Remotes() {
     setBtnRfTimes(btn?.rf_times || 6);
     setBtnDpId(btn?.dp_id || '');
     setBtnDpVal(btn?.dp_value || '');
-    setBtnStatePower(btn?.state_power || '');
+    const rawKey = (btn?.state_key || '').trim().toLowerCase();
+    const cleanedPower: PowerRule =
+      rawKey && rawKey !== 'power' && btn?.state_power === 'TOGGLE'
+        ? ''
+        : btn?.state_power || '';
+    setBtnStatePower(cleanedPower);
     setBtnStateMode(btn?.state_mode || '');
     setBtnStateType(btn?.state_type || 'none');
     setBtnStateKey(btn?.state_key || '');
@@ -374,7 +438,7 @@ export default function Remotes() {
     setBtnStateStep(btn?.state_step || 1);
     setBtnStateUnit(btn?.state_unit || '');
     setBtnSpan(btn?.span === 2 ? 2 : 1);
-    setBtnPresetKey('');
+    setBtnPresetKey(btn ? matchButtonPresetKey(btn) : '');
     if (btn?.require_state_always) {
       setBtnGuardMode('always');
       setBtnReqKey('power');
@@ -500,7 +564,7 @@ export default function Remotes() {
         initialVals[ind.key] = ind.value || ind.defaultValue || '';
       }
     }
-    setSyncPower(activeRemote.state?.power || '');
+    setSyncPower(activeRemote.state?.power || activeRemote.state?.values?.power || '');
     setSyncMode(activeRemote.state?.mode || '');
     setSyncBtnId(activeRemote.state?.last_button_id || '');
     setSyncValues(initialVals);
@@ -612,24 +676,69 @@ export default function Remotes() {
     await persistLayout(getRemoteLayout(activeRemote), next);
   };
 
+  const getSavedSlotCode = (rem: Remote, btn: RemoteButton, valKey: string): string => {
+    const sk = getButtonSlotKey(btn);
+    if (!sk || !valKey || !rem.state_codes) {
+      return '';
+    }
+    const entry = Object.entries(rem.state_codes).find(([k]) => k.toLowerCase() === sk.toLowerCase());
+    if (!entry) {
+      return '';
+    }
+    const match = Object.entries(entry[1]).find(([vk]) => vk.toLowerCase() === valKey.trim().toLowerCase());
+    return match?.[1] || '';
+  };
+
+  const inspectCodeIntoState = async (code: string) => {
+    if (!code.trim()) {
+      setLearnIrInfo(null);
+      setLearnDetectedProto(null);
+      return;
+    }
+    const res = await homeApi.inspectIr(code);
+    if (res.ok && res.data.info) {
+      setLearnIrInfo(res.data.info);
+      setLearnDetectedProto(res.data.info.detected_protocol || null);
+    } else {
+      setLearnIrInfo(null);
+      setLearnDetectedProto(null);
+    }
+  };
+
   const openLearn = (btn: RemoteButton) => {
-    setLearnBtn(btn);
+    setLearnBtnId(btn.id);
     setLearnKind(btn.kind === 'rf' ? 'rf' : 'ir');
     setLearnRfFreq(btn.rf_freq || '0');
     setLearnRfShort(false);
-    setLearnCode(btn.code || '');
     setLearnDetectedProto(null);
+    setLearnIrInfo(null);
+    setLearnComparison(null);
     const rem = activeRemote;
     const slotKey = getButtonSlotKey(btn);
-    const canPerState = Boolean(slotKey && (btn.state_type === 'toggle' || btn.state_type === 'step' || btn.state_type === 'cycle' || btn.state_type === 'value'));
+    const canPerState = Boolean(
+      slotKey &&
+        (btn.state_type === 'toggle' ||
+          btn.state_type === 'step' ||
+          btn.state_type === 'cycle' ||
+          btn.state_type === 'value'),
+    );
     const preferPerState =
       rem && (btn.signal_mode === 'per_state' || (canPerState && getRecordedSlotsForButton(rem, btn).length > 0));
     setLearnTargetMode(preferPerState ? 'per_state' : 'pure');
+    let initialCode = btn.code || '';
     if (rem && canPerState) {
       const cands = getPerStateCandidates(rem, btn);
-      setLearnSlotKey(cands[0] || '');
+      const firstSlot = cands[0] || '';
+      setLearnSlotKey(firstSlot);
+      if (preferPerState && firstSlot) {
+        initialCode = getSavedSlotCode(rem, btn, firstSlot);
+      }
     } else {
       setLearnSlotKey('');
+    }
+    setLearnCode(initialCode);
+    if (btn.kind !== 'rf' && initialCode) {
+      void inspectCodeIntoState(initialCode);
     }
     setLearnMessage(
       btn.kind === 'rf'
@@ -647,6 +756,8 @@ export default function Remotes() {
     }
     const timeout = 15;
     setLearning(true);
+    setComparingTap(false);
+    setLearnComparison(null);
     setLearnCountdown(timeout);
     setLearnMessage(
       learnKind === 'rf'
@@ -678,18 +789,73 @@ export default function Remotes() {
 
     if (res.ok && res.data.code) {
       setLearnCode(res.data.code);
+      const info = 'ir_info' in res.data ? res.data.ir_info || null : null;
       const det = 'detected_protocol' in res.data ? res.data.detected_protocol || null : null;
+      setLearnIrInfo(info);
       setLearnDetectedProto(det);
       setLearnMessage(
         det
           ? `Tertangkap! Terdeteksi: ${det.summary}`
-          : `Berhasil menangkap sinyal ${learnKind.toUpperCase()}!`,
+          : info?.preview
+            ? `Tertangkap (${info.pulse_count} pulse): ${info.preview}`
+            : `Berhasil menangkap sinyal ${learnKind.toUpperCase()}!`,
       );
       notify('success', det ? `Terdeteksi AC ${det.protocol.toUpperCase()}!` : `Sinyal ${learnKind.toUpperCase()} tertangkap!`);
     } else {
       setLearnDetectedProto(null);
+      setLearnIrInfo(null);
       setLearnMessage(res.error || 'Gagal menangkap sinyal.');
       notify('error', 'Gagal merekam', res.error);
+    }
+  };
+
+  const startCompareSecondTap = async () => {
+    if (!targetDevice || !learnCode || learnKind !== 'ir') {
+      return;
+    }
+    const timeout = 15;
+    setLearning(true);
+    setComparingTap(true);
+    setLearnComparison(null);
+    setLearnCountdown(timeout);
+    setLearnMessage('Tekan tombol fisik YANG SAMA 1x lagi sekarang untuk membuktikan Pure vs Stateful...');
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+    }
+    timerRef.current = setInterval(() => {
+      setLearnCountdown((prev) => {
+        if (prev <= 1 && timerRef.current) {
+          clearInterval(timerRef.current);
+        }
+        return Math.max(0, prev - 1);
+      });
+    }, 1000);
+
+    const res = await homeApi.learnIr(targetDevice.id, timeout);
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+    }
+    setLearning(false);
+    setComparingTap(false);
+    setLearnCountdown(0);
+
+    if (!res.ok || !res.data.code) {
+      setLearnMessage(res.error || 'Gagal menangkap tekan ke-2.');
+      notify('error', 'Cek 2x tekan gagal', res.error);
+      return;
+    }
+
+    const cmpRes = await homeApi.compareIr(learnCode, res.data.code);
+    if (cmpRes.ok && cmpRes.data.comparison) {
+      setLearnComparison(cmpRes.data.comparison);
+      setLearnMessage(cmpRes.data.comparison.reason);
+      notify(
+        cmpRes.data.comparison.identical ? 'success' : 'info',
+        cmpRes.data.comparison.identical ? 'Terbukti Pure (Identik)' : 'Terbukti Stateful (Berubah)',
+        cmpRes.data.comparison.diff_summary,
+      );
+    } else {
+      notify('error', 'Gagal membandingkan sinyal', cmpRes.error);
     }
   };
 
@@ -1167,7 +1333,7 @@ export default function Remotes() {
                           <button
                             type="button"
                             disabled={acBusy}
-                            onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.max(17, ac.temp - 1) })}
+                            onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.max(protoTempMin, ac.temp - 1) })}
                             className="w-12 h-12 rounded-xl exa-card font-extrabold text-2xl hover:border-cyan-500 cursor-pointer transition active:scale-95"
                             aria-label="Turunkan suhu"
                           >
@@ -1184,7 +1350,7 @@ export default function Remotes() {
                           <button
                             type="button"
                             disabled={acBusy}
-                            onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.min(30, ac.temp + 1) })}
+                            onClick={() => handleSendAc({ power: true, mode: ac.mode === 'fan' ? 'cool' : ac.mode, temp: Math.min(protoTempMax, ac.temp + 1) })}
                             className="w-12 h-12 rounded-xl exa-card font-extrabold text-2xl hover:border-cyan-500 cursor-pointer transition active:scale-95"
                             aria-label="Naikkan suhu"
                           >
@@ -1328,10 +1494,12 @@ export default function Remotes() {
                               ) : (!focusMode || !isReady) ? (
                                 <span className="exa-mono text-[10px] opacity-70">
                                   {sigMode === 'protocol'
-                                    ? `Auto (${activeRemote.ac_protocol.toUpperCase()})`
+                                    ? `Protokol ${activeRemote.ac_protocol.toUpperCase()}`
                                     : sigMode === 'per_state'
                                     ? slotCount > 0
-                                      ? `Per-State (${slotCount} slot)`
+                                      ? b.state_type === 'cycle' && (b.state_options || []).length > 0
+                                        ? `Per-State (${slotCount}/${(b.state_options || []).length} slot)`
+                                        : `Per-State (${slotCount} slot)`
                                       : 'Slot belum'
                                     : b.kind === 'rf'
                                     ? b.code
@@ -1423,7 +1591,7 @@ export default function Remotes() {
                   <span>Kolom:</span>
                   <Dropdown
                     value={activeRemote.columns}
-                    options={[2, 3, 4, 5].map((n) => ({ label: `${n}`, value: n }))}
+                    options={[1, 2, 3, 4, 5, 6].map((n) => ({ label: `${n}`, value: n }))}
                     onChange={async (e) => {
                       await homeApi.updateRemote(activeRemote.id, { columns: e.value });
                       await fetchState();
@@ -1455,16 +1623,22 @@ export default function Remotes() {
             </div>
             <div className="flex flex-col gap-1">
               <label className="text-xs font-bold">Kolom</label>
-              <Dropdown value={remCols} options={[2, 3, 4, 5].map((n) => ({ label: `${n} kolom`, value: n }))} onChange={(e) => setRemCols(e.value)} />
+              <Dropdown value={remCols} options={[1, 2, 3, 4, 5, 6].map((n) => ({ label: `${n} kolom`, value: n }))} onChange={(e) => setRemCols(e.value)} />
             </div>
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-xs font-bold">Perangkat Tuya Pengirim</label>
             <Dropdown
               value={remDevId}
-              options={devices.map((d) => ({ label: `${d.name} (${d.ip})`, value: d.id }))}
+              options={remoteDeviceOptions}
               onChange={(e) => setRemDevId(e.value)}
+              placeholder="Pilih perangkat Tuya..."
             />
+            {remDevId && !devices.some((d) => d.id === remDevId) && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                ID perangkat dari backup tidak ada di daftar lokal. Pilih perangkat Tuya aktif supaya remote bisa mengirim sinyal.
+              </p>
+            )}
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-xs font-bold">Protokol AC (Opsional — Auto-Generate)</label>
@@ -1479,6 +1653,11 @@ export default function Remotes() {
               ]}
               onChange={(e) => setRemAcProto(e.value)}
             />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {remAcProto
+                ? `Mode Protokol ${remAcProto.toUpperCase()}: tombol Power / Suhu / Mode / Fan otomatis men-generate sinyal AC sesuai state terakhir. Tombol Swing / LED / AI tetap memakai kode IR rekaman (Pure).`
+                : 'Mode Universal: semua tombol memakai kode rekaman Pure atau Slot Per-State tanpa generator protokol otomatis.'}
+            </p>
           </div>
           {!editingRemote && (
             <div className="flex flex-col gap-1">
@@ -1536,6 +1715,7 @@ export default function Remotes() {
                   { label: 'IR (Infrared)', value: 'ir' },
                   { label: 'RF (433/315MHz)', value: 'rf' },
                   { label: 'Tuya DP', value: 'dp' },
+                  ...(btnKind === 'macro' ? [{ label: 'Macro (Urutan Langkah)', value: 'macro' }] : []),
                 ]}
                 onChange={(e) => setBtnKind(e.value)}
               />
@@ -1548,18 +1728,40 @@ export default function Remotes() {
                 <Dropdown
                   value={btnSignalMode}
                   options={[
-                    { label: 'Otomatis (Per-State jika ada slot → Protocol → Pure)', value: '' },
-                    { label: 'Pure (1 Kode Tetap — TV / Kipas / Lampu / Swing / AI)', value: 'pure' },
-                    { label: 'Per-State (Kode per Nilai — Semua Merk AC / Toggle 2-Kode)', value: 'per_state' },
-                    { label: 'Protocol Engine (Auto-Generate dari Protokol AC)', value: 'protocol' },
+                    { label: `Otomatis (saat ini: ${resolvedBtnModeLabel})`, value: '' },
+                    { label: 'Pure — 1 Kode Tetap', value: 'pure' },
+                    { label: 'Per-State — Kode per Nilai', value: 'per_state' },
+                    {
+                      label: activeRemote && hasAcProtocol(activeRemote)
+                        ? `Protocol Engine (${activeRemote.ac_protocol.toUpperCase()})`
+                        : 'Protocol Engine (aktifkan Protokol AC dulu)',
+                      value: 'protocol',
+                      disabled: !(activeRemote && hasAcProtocol(activeRemote)),
+                    },
                   ]}
                   onChange={(e) => setBtnSignalMode(e.value)}
                 />
+                {activeRemote && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {getSignalModeDescription(btnSignalMode, activeRemote, {
+                      kind: btnKind,
+                      state_key: btnStateKey,
+                      state_power: btnStatePower,
+                      state_type: btnStateType,
+                    })}
+                  </p>
+                )}
               </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-xs font-bold">Kode Base64 (Mode Pure)</label>
-                <InputTextarea rows={3} value={btnCode} onChange={(e) => setBtnCode(e.target.value)} className="exa-mono text-xs" />
-              </div>
+              {btnSignalMode === 'pure' || (btnSignalMode === '' && resolvedBtnModePreview === 'pure') ? (
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-bold">Kode Base64 (Mode Pure)</label>
+                  <InputTextarea rows={3} value={btnCode} onChange={(e) => setBtnCode(e.target.value)} className="exa-mono text-xs" />
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Kode Base64 tunggal tidak dipakai di mode {btnSignalMode === 'per_state' || resolvedBtnModePreview === 'per_state' ? 'Per-State (kelola via tombol Rekam → Slot Per-State)' : `Protokol ${(activeRemote?.ac_protocol || '').toUpperCase()} (digenerate otomatis)`}.
+                </p>
+              )}
               {btnKind === 'ir' ? (
                 <div className="flex flex-col gap-1">
                   <label className="text-xs font-bold">Repeat</label>
@@ -1574,6 +1776,7 @@ export default function Remotes() {
                       options={[
                         { label: 'Auto Detect', value: '0' },
                         { label: '433 MHz', value: '433' },
+                        { label: '433.92 MHz', value: '433.92' },
                         { label: '315 MHz', value: '315' },
                       ]}
                       onChange={(e) => setBtnRfFreq(e.value)}
@@ -1615,10 +1818,13 @@ export default function Remotes() {
               <label className="text-xs font-bold">Template Status Cepat</label>
               <Dropdown
                 value={btnPresetKey}
-                placeholder="Pilih preset..."
+                placeholder="Kustom (sesuai di bawah)"
                 options={BUTTON_STATE_PRESETS.map((p) => ({ label: p.label, value: p.key }))}
                 onChange={(e) => applyPreset(e.value)}
               />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Opsional — memilih preset mengisi otomatis Tipe Status &amp; State Key di bawah.
+              </p>
             </div>
           </div>
 
@@ -1640,6 +1846,9 @@ export default function Remotes() {
                   ]}
                   onChange={(e) => setBtnStateType(e.value)}
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Menentukan bagaimana nilai badge tombol berubah tiap ditekan.
+                </p>
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-xs font-bold">State Key (grup)</label>
@@ -1648,6 +1857,10 @@ export default function Remotes() {
                   onChange={(e) => {
                     const nextKey = e.target.value;
                     setBtnStateKey(nextKey);
+                    const norm = nextKey.trim().toLowerCase();
+                    if (norm && norm !== 'power' && btnStatePower === 'TOGGLE') {
+                      setBtnStatePower('');
+                    }
                     if (!editingBtn && !btnResetTouched) {
                       setBtnResetOnPowerOff(isVolatileKey(nextKey));
                     }
@@ -1710,15 +1923,20 @@ export default function Remotes() {
               <div className="flex flex-col gap-1">
                 <label className="text-xs font-bold">Update Power</label>
                 <Dropdown
-                  value={btnStatePower}
+                  value={btnIsNonPowerKey && btnStatePower === 'TOGGLE' ? '' : btnStatePower}
                   options={[
                     { label: 'Jangan ubah', value: '' },
                     { label: 'Set ON', value: 'ON' },
                     { label: 'Set OFF', value: 'OFF' },
-                    { label: 'Toggle', value: 'TOGGLE' },
+                    ...(!btnIsNonPowerKey ? [{ label: 'Toggle', value: 'TOGGLE' }] : []),
                   ]}
                   onChange={(e) => setBtnStatePower(e.value)}
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {btnIsNonPowerKey
+                    ? 'Hanya tombol Power utama yang boleh Toggle Power (mencegah tombol seperti AI mematikan AC).'
+                    : 'Opsional — ikut mengubah status Power utama saat tombol ditekan.'}
+                </p>
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-xs font-bold">Label Mode</label>
@@ -1753,12 +1971,20 @@ export default function Remotes() {
                 <Dropdown
                   value={btnGuardMode}
                   options={[
-                    { label: 'Ikut Power = ON (Default non-power)', value: 'auto' },
+                    {
+                      label: remoteHasPowerBtn
+                        ? 'Otomatis: Ikut Power = ON'
+                        : 'Otomatis (tanpa syarat — belum ada tombol Power)',
+                      value: 'auto',
+                    },
                     { label: 'Selalu Aktif (Tanpa Syarat)', value: 'always' },
                     { label: 'Kondisi Khusus (If State == Nilai)', value: 'custom' },
                   ]}
                   onChange={(e) => setBtnGuardMode(e.value)}
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Mencegah tombol ditekan saat perangkat belum dalam kondisi yang sesuai (otomatis disabled).
+                </p>
               </div>
               {btnGuardMode === 'custom' && activeRemote && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1854,28 +2080,38 @@ export default function Remotes() {
             </div>
             <div className="flex flex-col gap-1">
               <label className="text-xs font-bold">Mode / Posisi</label>
-              <InputText value={syncMode} onChange={(e) => setSyncMode(e.target.value)} />
+              <InputText value={syncMode} onChange={(e) => setSyncMode(e.target.value)} placeholder="Cool 25°C / Speed 2" />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Teks ringkas yang tampil di riwayat/status utama remote.
+              </p>
             </div>
           </div>
 
           {activeRemote && hasAcProtocol(activeRemote) && (
             <div className="exa-card-soft p-3 flex flex-col gap-2">
-              <p className="text-xs font-bold text-cyan-600 dark:text-cyan-400">Koreksi Suhu &amp; Mode AC</p>
+              <p className="text-xs font-bold text-cyan-600 dark:text-cyan-400">
+                Koreksi Suhu &amp; Mode AC ({activeRemote.ac_protocol.toUpperCase()})
+              </p>
               <div className="grid grid-cols-3 gap-2">
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-bold">Suhu (°C)</label>
                   <InputNumber
                     value={syncAc.temp}
-                    min={17}
-                    max={30}
-                    onValueChange={(e) => setSyncAc({ ...syncAc, temp: Math.min(30, Math.max(17, e.value || 25)) })}
+                    min={protoTempMin}
+                    max={protoTempMax}
+                    onValueChange={(e) =>
+                      setSyncAc({
+                        ...syncAc,
+                        temp: Math.min(protoTempMax, Math.max(protoTempMin, e.value || 25)),
+                      })
+                    }
                   />
                 </div>
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-bold">Mode</label>
                   <Dropdown
                     value={syncAc.mode}
-                    options={['cool', 'auto', 'dry', 'fan'].map((m) => ({ label: m.toUpperCase(), value: m }))}
+                    options={['cool', 'auto', 'dry', 'fan', 'heat'].map((m) => ({ label: m.toUpperCase(), value: m }))}
                     onChange={(e) => setSyncAc({ ...syncAc, mode: e.value })}
                   />
                 </div>
@@ -2106,7 +2342,15 @@ export default function Remotes() {
                       type="button"
                       onClick={() => {
                         setLearnSlotKey(opt);
-                        setLearnCode('');
+                        setLearnComparison(null);
+                        const saved = getSavedSlotCode(activeRemote, learnBtn, opt);
+                        setLearnCode(saved);
+                        if (learnKind === 'ir' && saved) {
+                          void inspectCodeIntoState(saved);
+                        } else {
+                          setLearnIrInfo(null);
+                          setLearnDetectedProto(null);
+                        }
                       }}
                       className={`px-2.5 py-1 rounded-full text-xs font-mono font-bold border cursor-pointer transition ${
                         selected
@@ -2171,12 +2415,103 @@ export default function Remotes() {
             {learning && <span className="exa-mono text-2xl font-extrabold text-cyan-400">{learnCountdown}s</span>}
           </div>
 
+          {learnIrInfo && learnKind === 'ir' && (
+            <div className="exa-card-soft p-3 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Inspeksi Sinyal IR
+                </span>
+                <span className="exa-mono text-[11px] text-slate-500">
+                  {learnIrInfo.pulse_count} pulse
+                </span>
+              </div>
+              <p className="exa-mono text-xs font-bold text-cyan-600 dark:text-cyan-300 break-all">
+                {learnIrInfo.preview}
+              </p>
+              {learnIrInfo.frames_hex.length > 1 && (
+                <p className="text-[11px] text-slate-500">
+                  {learnIrInfo.frames_hex.length} frame tertangkap
+                </p>
+              )}
+            </div>
+          )}
+
+          {learnComparison && (
+            <div
+              className={`rounded-xl border p-3 flex flex-col gap-2 ${
+                learnComparison.identical
+                  ? 'border-emerald-500/40 bg-emerald-500/10'
+                  : 'border-amber-500/40 bg-amber-500/10'
+              }`}
+            >
+              <p
+                className={`text-xs font-bold ${
+                  learnComparison.identical
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {learnComparison.identical
+                  ? '✓ Terbukti Pure (Identik)'
+                  : '⚠ Terbukti Stateful (Berubah tiap ditekan)'}
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">{learnComparison.reason}</p>
+              <p className="exa-mono text-[11px] opacity-80 break-all">{learnComparison.diff_summary}</p>
+              <div className="flex gap-2">
+                {learnComparison.identical ? (
+                  <Button
+                    type="button"
+                    size="small"
+                    severity="success"
+                    label="Gunakan Mode Pure"
+                    onClick={() => setLearnTargetMode('pure')}
+                  />
+                ) : (
+                  learnBtn &&
+                  getButtonSlotKey(learnBtn) && (
+                    <Button
+                      type="button"
+                      size="small"
+                      severity="warning"
+                      label="Pindah ke Slot Per-State"
+                      onClick={() => {
+                        setLearnTargetMode('per_state');
+                        if (activeRemote && !learnSlotKey) {
+                          const cands = getPerStateCandidates(activeRemote, learnBtn);
+                          setLearnSlotKey(cands[0] || '');
+                        }
+                      }}
+                    />
+                  )
+                )}
+              </div>
+            </div>
+          )}
+
           {learnCode && (
             <InputTextarea rows={3} value={learnCode} readOnly className="exa-mono text-xs" />
           )}
 
           <div className="flex flex-wrap justify-end gap-2">
-            <Button label={learning ? 'Merekam...' : 'Mulai Rekam (15s)'} icon="pi pi-circle-fill" loading={learning} onClick={startLearn} />
+            <Button
+              label={learning && !comparingTap ? 'Merekam...' : 'Mulai Rekam (15s)'}
+              icon="pi pi-circle-fill"
+              loading={learning && !comparingTap}
+              disabled={comparingTap}
+              onClick={startLearn}
+            />
+            {learnCode && learnKind === 'ir' && (
+              <Button
+                label={comparingTap ? 'Cek tekan ke-2...' : 'Cek 2x Tekan'}
+                icon="pi pi-verified"
+                severity="info"
+                outlined
+                loading={comparingTap}
+                disabled={learning && !comparingTap}
+                tooltip="Tekan tombol fisik yang sama 1x lagi untuk memastikan Pure atau Stateful"
+                onClick={startCompareSecondTap}
+              />
+            )}
             {learnCode && (
               <>
                 <Button label="Tes Kirim" icon="pi pi-send" severity="secondary" outlined onClick={testLearned} />

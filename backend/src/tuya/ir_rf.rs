@@ -279,6 +279,15 @@ pub async fn learn_ir(dev: &Device, timeout_secs: u64, override_ct: Option<u8>) 
     })
 }
 
+pub fn normalize_ir_base64(code: &str) -> &str {
+    let trimmed = code.trim();
+    if trimmed.len() % 4 == 1 && trimmed.starts_with('1') {
+        &trimmed[1..]
+    } else {
+        trimmed
+    }
+}
+
 pub async fn send_ir(
     dev: &Device,
     code: &str,
@@ -289,8 +298,8 @@ pub async fn send_ir(
     if let Err(err) = validate_creds(dev) {
         return json!({ "ok": false, "error": err });
     }
-    let code = code.trim();
-    if code.is_empty() {
+    let clean_code = normalize_ir_base64(code);
+    if clean_code.is_empty() {
         return json!({ "ok": false, "error": "Kode IR Base64 kosong. Rekam tombol ini terlebih dahulu." });
     }
     let repeat = repeat.clamp(1, 10);
@@ -324,7 +333,7 @@ pub async fn send_ir(
                     json!({
                         DP_MODE: "study_key",
                         DP_CODE_TYPE: 0,
-                        DP_KEY_STUDY: code,
+                        DP_KEY_STUDY: clean_code,
                     }),
                     Duration::from_secs(3),
                 )
@@ -334,7 +343,7 @@ pub async fn send_ir(
                 "control": "send_ir",
                 "type": 0,
                 "head": "",
-                "key1": format!("1{code}"),
+                "key1": format!("1{clean_code}"),
             }))
             .unwrap();
             client
@@ -591,5 +600,19 @@ pub async fn send_dp(dev: &Device, dp_id: &str, raw_value: &Value) -> Value {
             "error": format!("Gagal mengirim DP: {e} {APP_CLOSE_HINT}"),
             "latency_ms": latency_ms,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_leading_one_prefix_without_double_prefixing() {
+        assert_eq!(normalize_ir_base64("1AAAA"), "AAAA");
+        assert_eq!(normalize_ir_base64("  1AAAA  "), "AAAA");
+        assert_eq!(normalize_ir_base64("AAAA"), "AAAA");
+        assert_eq!(normalize_ir_base64("1234"), "1234");
+        assert_eq!(normalize_ir_base64(""), "");
     }
 }

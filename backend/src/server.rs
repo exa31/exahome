@@ -205,6 +205,12 @@ fn describe_action(method: &str, path: &str) -> String {
     if path.ends_with("/press") {
         return "Tekan tombol remote".to_string();
     }
+    if path.ends_with("/ir/inspect") {
+        return "Inspeksi sinyal IR".to_string();
+    }
+    if path.ends_with("/ir/compare") {
+        return "Bandingkan 2x tekan IR".to_string();
+    }
     if path.ends_with("/learn-rf") {
         return "Rekam sinyal RF".to_string();
     }
@@ -425,6 +431,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/state", get(api_state))
         .route("/events", get(api_events_stream))
         .route("/scan", post(api_scan))
+        .route("/ir/inspect", post(api_inspect_ir))
+        .route("/ir/compare", post(api_compare_ir))
         .route("/export", get(api_export))
         .route("/import", post(api_import))
         // Devices
@@ -993,11 +1001,19 @@ async fn api_learn_ir(
     let ok = res.get("ok").and_then(Value::as_bool) == Some(true);
     if ok {
         if let Some(code) = res.get("code").and_then(Value::as_str).map(str::to_string) {
-            if let Some(det) = ac_protocol::detect_ir_protocol(&code) {
+            if let Some(info) = ac_protocol::inspect_ir_code(&code) {
+                if let Some(det) = info.detected_protocol.clone() {
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.insert(
+                            "detected_protocol".to_string(),
+                            serde_json::to_value(det).unwrap_or(Value::Null),
+                        );
+                    }
+                }
                 if let Some(obj) = res.as_object_mut() {
                     obj.insert(
-                        "detected_protocol".to_string(),
-                        serde_json::to_value(det).unwrap_or(Value::Null),
+                        "ir_info".to_string(),
+                        serde_json::to_value(info).unwrap_or(Value::Null),
                     );
                 }
             }
@@ -1005,6 +1021,43 @@ async fn api_learn_ir(
     }
     maybe_save_ct(&state, &dev.id, dev.control_type, &res);
     (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
+}
+
+#[derive(Deserialize)]
+struct InspectIrBody {
+    code: String,
+}
+
+async fn api_inspect_ir(Json(body): Json<InspectIrBody>) -> impl IntoResponse {
+    match ac_protocol::inspect_ir_code(&body.code) {
+        Some(info) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "info": info })),
+        ),
+        None => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Kode IR Base64 tidak valid." })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct CompareIrBody {
+    code_a: String,
+    code_b: String,
+}
+
+async fn api_compare_ir(Json(body): Json<CompareIrBody>) -> impl IntoResponse {
+    match ac_protocol::compare_ir_codes(&body.code_a, &body.code_b) {
+        Ok(cmp) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "comparison": cmp })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
 }
 
 async fn api_send_ir(
@@ -1551,6 +1604,7 @@ async fn api_press_button(
             .ok()
             .flatten();
         state.broadcast_state("remote_state", Some(&id));
+        let preview = ac_protocol::inspect_ir_code(&code).map(|i| i.preview);
         return (
             StatusCode::OK,
             Json(json!({
@@ -1560,6 +1614,7 @@ async fn api_press_button(
                 "ac": remote_state.as_ref().and_then(|s| s.ac.clone()),
                 "signal_mode": "protocol",
                 "protocol": rem.ac_protocol,
+                "frame_preview": preview,
             })),
         );
     }
@@ -1606,6 +1661,11 @@ async fn api_press_button(
             .ok()
             .flatten();
         state.broadcast_state("remote_state", Some(&id));
+        let preview = if btn.kind == "ir" {
+            ac_protocol::inspect_ir_code(code).map(|i| i.preview)
+        } else {
+            None
+        };
         return (
             StatusCode::OK,
             Json(json!({
@@ -1614,6 +1674,7 @@ async fn api_press_button(
                 "remote_state": remote_state,
                 "signal_mode": "per_state",
                 "target_value": target,
+                "frame_preview": preview,
             })),
         );
     }
@@ -1627,6 +1688,12 @@ async fn api_press_button(
                 "remote_state".to_string(),
                 serde_json::to_value(st).unwrap_or(Value::Null),
             );
+            m.insert("signal_mode".to_string(), Value::String("pure".to_string()));
+            if btn.kind == "ir" {
+                if let Some(info) = ac_protocol::inspect_ir_code(&btn.code) {
+                    m.insert("frame_preview".to_string(), Value::String(info.preview));
+                }
+            }
         }
     }
     (if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }, Json(res))
@@ -3141,5 +3208,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(crate::store::effective_signal_mode(&m_rem, &m_up), "pure");
+    }
+
+    #[tokio::test]
+    async fn non_power_ai_button_with_legacy_toggle_never_flips_power_or_blocks_swing() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let backup = json!({
+            "remotes": [{
+                "id": "rem_legacy_ai",
+                "name": "AC Legacy AI",
+                "ac_protocol": "midea",
+                "buttons": [
+                    { "label": "ON / OFF", "kind": "ir", "state_key": "power", "state_type": "toggle", "state_power": "TOGGLE" },
+                    { "label": "Swing", "kind": "ir", "state_key": "swing", "state_type": "cycle", "state_options": ["Auto", "atas"], "require_state_key": "power", "require_state_value": "ON" },
+                    { "label": "AI", "kind": "ir", "state_key": "ai", "state_type": "toggle", "state_default": "OFF", "state_power": "TOGGLE" }
+                ]
+            }]
+        });
+        let imported = store.import_remotes(&backup, true).unwrap();
+        let rem = &imported[0];
+        let ai = rem.buttons.iter().find(|b| b.label == "AI").unwrap();
+        let swing = rem.buttons.iter().find(|b| b.label == "Swing").unwrap();
+
+        // normalize_button automatically clears accidental TOGGLE on non-power button
+        assert_eq!(ai.state_power, "");
+        assert_eq!(ai.require_state_key, "power");
+        assert_eq!(ai.require_state_value, "ON");
+
+        store.sync_remote_state(&rem.id, &json!({ "power": "ON" })).unwrap();
+        let st1 = store.record_remote_press(&rem.id, &ai.id).unwrap().unwrap();
+        assert_eq!(st1.power, "ON");
+        assert_eq!(st1.values.get("ai").map(String::as_str), Some("ON"));
+        assert!(crate::store::evaluate_button_condition(&store.get_remote(&rem.id).unwrap(), swing).is_ok());
+
+        let st2 = store.record_remote_press(&rem.id, &ai.id).unwrap().unwrap();
+        assert_eq!(st2.power, "ON");
+        assert_eq!(st2.values.get("ai").map(String::as_str), Some("OFF"));
+        assert!(crate::store::evaluate_button_condition(&store.get_remote(&rem.id).unwrap(), swing).is_ok());
     }
 }

@@ -573,6 +573,12 @@ fn normalize_button(mut b: Button) -> Button {
             }
         }
     }
+    if !b.state_key.is_empty()
+        && !b.state_key.eq_ignore_ascii_case("power")
+        && b.state_power == "TOGGLE"
+    {
+        b.state_power.clear();
+    }
     if b.reset_on_power_off.is_none() {
         b.reset_on_power_off = Some(
             b.state_type != "none" && should_default_reset_on_power_off(&b.state_key),
@@ -766,7 +772,7 @@ pub fn compute_next_per_state_target(rem: &Remote, btn: &Button) -> Result<Strin
             }
             if candidates.is_empty() {
                 return Err(format!(
-                    "Tombol '{}' mode Per-State belum punya slot terekam.",
+                    "Tombol '{}' mode Per-State belum punya slot terekam. Buka Atur & Rekam → Slot Per-State atau ubah ke Pure (1 Kode).",
                     btn.label
                 ));
             }
@@ -1982,10 +1988,14 @@ impl Store {
                     true
                 }
                 "TOGGLE" => {
-                    let next = if rem.state.power == "ON" { "OFF" } else { "ON" };
-                    rem.state.power = next.to_string();
-                    rem.state.values.insert("power".to_string(), next.to_string());
-                    true
+                    if is_power_button(&btn) {
+                        let next = if rem.state.power == "ON" { "OFF" } else { "ON" };
+                        rem.state.power = next.to_string();
+                        rem.state.values.insert("power".to_string(), next.to_string());
+                        true
+                    } else {
+                        false
+                    }
                 }
                 _ => false,
             }

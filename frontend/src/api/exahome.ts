@@ -6,6 +6,8 @@ import type {
   DetectedProtocol,
   Device,
   HomeStatePayload,
+  IrComparison,
+  IrInspection,
   LogStats,
   Remote,
   RemoteButton,
@@ -81,9 +83,17 @@ export const homeApi = {
       pulse_count?: number;
       control_type?: number;
       detected_protocol?: DetectedProtocol | null;
+      ir_info?: IrInspection | null;
       error?: string;
     }>
   > => apiRequest(`/api/v1/devices/${id}/learn`, { method: 'POST', body: { timeout } }),
+  inspectIr: (code: string): Promise<ApiResult<{ ok: boolean; info?: IrInspection; error?: string }>> =>
+    apiRequest('/api/v1/ir/inspect', { method: 'POST', body: { code } }),
+  compareIr: (
+    codeA: string,
+    codeB: string,
+  ): Promise<ApiResult<{ ok: boolean; comparison?: IrComparison; error?: string }>> =>
+    apiRequest('/api/v1/ir/compare', { method: 'POST', body: { code_a: codeA, code_b: codeB } }),
   sendIr: (
     id: string,
     code: string,
@@ -166,8 +176,18 @@ export const homeApi = {
   pressButton: (
     remId: string,
     btnId: string,
-  ): Promise<ApiResult<{ ok: boolean; latency_ms?: number; remote_state?: RemoteState; error?: string }>> =>
-    apiRequest(`/api/v1/remotes/${remId}/buttons/${btnId}/press`, { method: 'POST' }),
+  ): Promise<
+    ApiResult<{
+      ok: boolean;
+      latency_ms?: number;
+      remote_state?: RemoteState;
+      signal_mode?: string;
+      protocol?: string;
+      target_value?: string;
+      frame_preview?: string | null;
+      error?: string;
+    }>
+  > => apiRequest(`/api/v1/remotes/${remId}/buttons/${btnId}/press`, { method: 'POST' }),
 };
 
 export const securityApi = {
